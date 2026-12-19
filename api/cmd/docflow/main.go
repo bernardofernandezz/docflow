@@ -1,5 +1,6 @@
-// Command docflow runs the HTTP API ("docflow api") or the background worker
-// that polls mailboxes and processes documents ("docflow worker").
+// Command docflow runs the HTTP API ("docflow api"), the background worker
+// that polls mailboxes and processes documents ("docflow worker"), and a few
+// account maintenance commands ("docflow user ...").
 package main
 
 import (
@@ -31,16 +32,37 @@ import (
 
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
-	if len(os.Args) < 2 || (os.Args[1] != "api" && os.Args[1] != "worker") {
-		fmt.Fprintln(os.Stderr, "usage: docflow api|worker")
-		os.Exit(2)
+	if len(os.Args) < 2 {
+		usage()
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Args[1]); err != nil && !errors.Is(err, context.Canceled) {
+	var err error
+	switch os.Args[1] {
+	case "api", "worker":
+		err = run(ctx, os.Args[1])
+	case "user":
+		if err := userCommand(ctx, os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "erro:", err)
+			os.Exit(1)
+		}
+	default:
+		usage()
+	}
+	if err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("fatal", "err", err)
 		os.Exit(1)
 	}
+}
+
+func usage() {
+	fmt.Fprintln(os.Stderr, `usage:
+  docflow api                       serve the HTTP API
+  docflow worker                    process documents and poll mailboxes
+  docflow user create -email E -name N [-role admin|member]
+  docflow user reset-password -email E
+  docflow user list`)
+	os.Exit(2)
 }
 
 type deps struct {
@@ -117,6 +139,10 @@ func run(ctx context.Context, mode string) error {
 		srv := &httpapi.Server{
 			Store: d.store, Storage: d.storage, Queue: d.queue, Ingester: d.ingester, Poller: d.poller,
 			Secrets: d.secrets, MaxBytes: d.cfg.MaxAttachmentMB << 20, CORSOrigin: d.cfg.CORSOrigin,
+			TrustProxy: d.cfg.TrustProxy, CookieSecure: d.cfg.CookieSecure,
+		}
+		if n, err := d.store.CountUsers(ctx); err == nil && n == 0 {
+			slog.Warn("no users yet: open the dashboard to create the first administrator, or run `docflow user create`")
 		}
 		hs := &http.Server{Addr: d.cfg.HTTPAddr, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() {

@@ -26,6 +26,16 @@ const (
 	EventMailboxError    = "mailbox_error"
 	EventMailboxCreated  = "mailbox_created"
 	EventMailboxDeleted  = "mailbox_deleted"
+	EventMailboxUpdated  = "mailbox_updated"
+
+	EventSetupCompleted  = "setup_completed"
+	EventLogin           = "login"
+	EventLoginFailed     = "login_failed"
+	EventLogout          = "logout"
+	EventPasswordChanged = "password_changed"
+	EventPasswordReset   = "password_reset"
+	EventUserCreated     = "user_created"
+	EventUserUpdated     = "user_updated"
 )
 
 type AuditEvent struct {

@@ -33,6 +33,12 @@ type Config struct {
 	WorkerConcurrency int
 	MaxAttachmentMB   int
 	CORSOrigin        string
+
+	// TrustProxy makes the API read the client address and scheme from the
+	// reverse proxy headers (X-Real-IP, X-Forwarded-Proto).
+	TrustProxy bool
+	// CookieSecure is auto, true or false.
+	CookieSecure string
 }
 
 func Load() (Config, error) {
@@ -55,9 +61,14 @@ func Load() (Config, error) {
 		WorkerConcurrency: envInt("WORKER_CONCURRENCY", 4),
 		MaxAttachmentMB:   envInt("MAX_ATTACHMENT_MB", 25),
 		CORSOrigin:        env("CORS_ORIGIN", "http://localhost:5173"),
+		TrustProxy:        envBool("DOCFLOW_TRUST_PROXY", false),
+		CookieSecure:      env("DOCFLOW_COOKIE_SECURE", "auto"),
 	}
 	if c.SecretKey == "" {
 		return c, fmt.Errorf("DOCFLOW_SECRET_KEY is required (generate one with: openssl rand -base64 32)")
+	}
+	if c.CookieSecure != "auto" && c.CookieSecure != "true" && c.CookieSecure != "false" {
+		return c, fmt.Errorf("DOCFLOW_COOKIE_SECURE must be auto, true or false, got %q", c.CookieSecure)
 	}
 	if c.StorageDriver != "local" && c.StorageDriver != "s3" {
 		return c, fmt.Errorf("STORAGE_DRIVER must be local or s3, got %q", c.StorageDriver)

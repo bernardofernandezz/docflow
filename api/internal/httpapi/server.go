@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"docflow/internal/export"
@@ -33,29 +34,54 @@ type Server struct {
 	Secrets    *secrets.Box
 	MaxBytes   int
 	CORSOrigin string
+
+	// TrustProxy honours X-Real-IP and X-Forwarded-Proto from a reverse proxy.
+	TrustProxy bool
+	// CookieSecure is "auto" (Secure when served over HTTPS), "true" or "false".
+	CookieSecure string
+	// Sessions overrides Store for session lookups (tests).
+	Sessions SessionStore
+
+	dummyOnce sync.Once
+	dummy     string
 }
 
 func (s *Server) Handler() http.Handler {
+	member := func(h http.HandlerFunc) http.HandlerFunc { return s.require(store.RoleMember, h) }
+	admin := func(h http.HandlerFunc) http.HandlerFunc { return s.require(store.RoleAdmin, h) }
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
-	mux.HandleFunc("GET /api/stats", s.stats)
 
-	mux.HandleFunc("GET /api/documents", s.listDocuments)
-	mux.HandleFunc("POST /api/documents", s.upload)
-	mux.HandleFunc("GET /api/documents/{id}", s.getDocument)
-	mux.HandleFunc("GET /api/documents/{id}/file", s.downloadDocument)
-	mux.HandleFunc("POST /api/documents/{id}/reprocess", s.reprocess)
-	mux.HandleFunc("GET /api/export.xlsx", s.exportXLSX)
+	mux.HandleFunc("GET /api/auth/setup", s.setupStatus)
+	mux.HandleFunc("POST /api/auth/setup", s.setup)
+	mux.HandleFunc("POST /api/auth/login", s.login)
+	mux.HandleFunc("POST /api/auth/logout", member(s.logout))
+	mux.HandleFunc("GET /api/auth/me", member(s.me))
+	mux.HandleFunc("POST /api/auth/password", member(s.changePassword))
 
-	mux.HandleFunc("GET /api/audit", s.listAudit)
+	mux.HandleFunc("GET /api/users", admin(s.listUsers))
+	mux.HandleFunc("POST /api/users", admin(s.createUser))
+	mux.HandleFunc("PATCH /api/users/{id}", admin(s.updateUser))
 
-	mux.HandleFunc("GET /api/mailboxes", s.listMailboxes)
-	mux.HandleFunc("POST /api/mailboxes", s.createMailbox)
-	mux.HandleFunc("PATCH /api/mailboxes/{id}", s.updateMailbox)
-	mux.HandleFunc("DELETE /api/mailboxes/{id}", s.deleteMailbox)
-	mux.HandleFunc("POST /api/mailboxes/{id}/sync", s.syncMailbox)
+	mux.HandleFunc("GET /api/stats", member(s.stats))
 
-	return s.cors(logRequests(mux))
+	mux.HandleFunc("GET /api/documents", member(s.listDocuments))
+	mux.HandleFunc("POST /api/documents", member(s.upload))
+	mux.HandleFunc("GET /api/documents/{id}", member(s.getDocument))
+	mux.HandleFunc("GET /api/documents/{id}/file", member(s.downloadDocument))
+	mux.HandleFunc("POST /api/documents/{id}/reprocess", member(s.reprocess))
+	mux.HandleFunc("GET /api/export.xlsx", member(s.exportXLSX))
+
+	mux.HandleFunc("GET /api/audit", member(s.listAudit))
+
+	mux.HandleFunc("GET /api/mailboxes", member(s.listMailboxes))
+	mux.HandleFunc("POST /api/mailboxes", admin(s.createMailbox))
+	mux.HandleFunc("PATCH /api/mailboxes/{id}", admin(s.updateMailbox))
+	mux.HandleFunc("DELETE /api/mailboxes/{id}", admin(s.deleteMailbox))
+	mux.HandleFunc("POST /api/mailboxes/{id}/sync", member(s.syncMailbox))
+
+	return s.cors(logRequests(s.checkOrigin(mux)))
 }
 
 func (s *Server) cors(next http.Handler) http.Handler {
@@ -63,7 +89,8 @@ func (s *Server) cors(next http.Handler) http.Handler {
 		if s.CORSOrigin != "" && r.Header.Get("Origin") == s.CORSOrigin {
 			w.Header().Set("Access-Control-Allow-Origin", s.CORSOrigin)
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Vary", "Origin")
 		}
 		if r.Method == http.MethodOptions {
@@ -110,9 +137,12 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 	}
 }
 
+// actor names who is behind a request in the audit trail.
 func actor(r *http.Request) string {
-	// Placeholder until authentication lands: record the client address.
-	return "web:" + strings.Split(r.RemoteAddr, ":")[0]
+	if p := current(r); p != nil {
+		return p.User.Email
+	}
+	return "anônimo"
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
@@ -431,6 +461,8 @@ func (s *Server) updateMailbox(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	_ = s.Store.Record(r.Context(), store.Audit{MailboxID: mb.ID, Event: store.EventMailboxUpdated, Actor: actor(r),
+		Details: map[string]any{"mailbox": mb.Name, "ativa": mb.Enabled}})
 	writeJSON(w, http.StatusOK, mb)
 }
 
