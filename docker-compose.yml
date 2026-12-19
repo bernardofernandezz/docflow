@@ -55,11 +55,17 @@ services:
   api:
     build: ./api
     command: ["api"]
-    environment: *backend-env
+    environment:
+      <<: *backend-env
+      # Only nginx (the web service) reaches the API, so its headers are trusted.
+      DOCFLOW_TRUST_PROXY: "true"
+      DOCFLOW_COOKIE_SECURE: ${DOCFLOW_COOKIE_SECURE:-auto}
+      CORS_ORIGIN: ${CORS_ORIGIN:-}
     volumes:
       - docdata:/data
     ports:
-      - "${API_PORT:-8080}:8080"
+      # Bound to localhost: browsers go through the web service.
+      - "127.0.0.1:${API_PORT:-8080}:8080"
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
