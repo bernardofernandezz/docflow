@@ -37,7 +37,30 @@ export const EVENT_LABELS: Record<string, string> = {
   mailbox_error: 'Erro na caixa de e-mail',
   mailbox_created: 'Caixa adicionada',
   mailbox_deleted: 'Caixa removida',
+  mailbox_updated: 'Caixa ativada ou pausada',
+  setup_completed: 'DocFlow configurado',
+  login: 'Entrada no sistema',
+  login_failed: 'Tentativa de entrada falhou',
+  logout: 'Saída do sistema',
+  password_changed: 'Senha alterada',
+  password_reset: 'Senha redefinida',
+  user_created: 'Usuário criado',
+  user_updated: 'Usuário alterado',
 }
+
+export const ROLE_LABELS: Record<string, string> = { admin: 'Administrador', member: 'Membro' }
+export const roleLabel = (r: string) => ROLE_LABELS[r] ?? r
+
+/** "Ana Souza" -> "AS"; falls back to the e-mail's first letter. */
+export function initials(name: string, email = '') {
+  const parts = name.trim().split(/\s+/).filter(Boolean)
+  if (!parts.length) return (email[0] ?? '?').toUpperCase()
+  const first = parts[0][0]
+  const last = parts.length > 1 ? parts[parts.length - 1][0] : ''
+  return (first + last).toUpperCase()
+}
+
+export const firstName = (name: string) => name.trim().split(/\s+/)[0] ?? ''
 
 export const typeLabel = (t: string) => TYPE_LABELS[t] ?? (t || '—')
 

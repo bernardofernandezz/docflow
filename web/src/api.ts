@@ -86,6 +86,23 @@ export interface DocumentQuery {
   offset?: number
 }
 
+export type Role = 'admin' | 'member'
+
+export interface User {
+  id: string
+  email: string
+  name: string
+  role: Role
+  active: boolean
+  created_at: string
+  last_login_at?: string
+}
+
+export interface Me {
+  user: User
+  prev_login_at?: string
+}
+
 export class ApiError extends Error {
   status: number
   constructor(status: number, message: string) {
@@ -94,8 +111,16 @@ export class ApiError extends Error {
   }
 }
 
+let onUnauthorized: (() => void) | undefined
+
+/** Called when any request (other than the login itself) finds the session gone. */
+export function setUnauthorizedHandler(fn: (() => void) | undefined) {
+  onUnauthorized = fn
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, init)
+  const res = await fetch(path, { credentials: 'same-origin', ...init })
+  if (res.status === 401 && !path.startsWith('/api/auth/login')) onUnauthorized?.()
   if (!res.ok) {
     let msg = `Erro ${res.status}`
     try {
@@ -126,6 +151,21 @@ const json = (body: unknown, method = 'POST'): RequestInit => ({
 })
 
 export const api = {
+  setupNeeded: () => request<{ needed: boolean }>('/api/auth/setup'),
+  setup: (body: { name: string; email: string; password: string }) =>
+    request<Me>('/api/auth/setup', json(body)),
+  login: (email: string, password: string) => request<Me>('/api/auth/login', json({ email, password })),
+  logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
+  me: () => request<Me>('/api/auth/me'),
+  changePassword: (current: string, next: string) =>
+    request<void>('/api/auth/password', json({ current, new: next })),
+
+  users: () => request<{ items: User[] }>('/api/users'),
+  createUser: (body: { name: string; email: string; role: Role; password: string }) =>
+    request<User>('/api/users', json(body)),
+  updateUser: (id: string, body: Partial<Pick<User, 'name' | 'role' | 'active'>> & { password?: string }) =>
+    request<User>(`/api/users/${id}`, json(body, 'PATCH')),
+
   stats: () => request<Stats>('/api/stats'),
   documents: (q: DocumentQuery) =>
     request<{ items: Document[]; total: number }>(`/api/documents${qs(q)}`),

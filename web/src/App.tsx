@@ -1,13 +1,17 @@
-import { useEffect, useRef, useState } from 'react'
-import { api, type Stats } from './api'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ApiError, api, setUnauthorizedHandler, type Me, type Stats } from './api'
+import PasswordDialog from './components/PasswordDialog'
 import Upload from './components/Upload'
-import { relative, useLoad } from './format'
+import { firstName, initials, relative, roleLabel, useLoad } from './format'
 import { Icon, type IconName } from './icons'
 import { ROUTE_LABELS, href, navigate, parseHash, type Location, type Route } from './nav'
 import Audit from './pages/Audit'
 import Dashboard from './pages/Dashboard'
 import Documents from './pages/Documents'
 import Mailboxes from './pages/Mailboxes'
+import { Login, Setup } from './pages/SignIn'
+import Users from './pages/Users'
+import { SessionContext, useSession, type Session } from './session'
 
 function readCollapsed() {
   try {
@@ -17,7 +21,105 @@ function readCollapsed() {
   }
 }
 
+type AuthState =
+  | { kind: 'loading' }
+  | { kind: 'error'; message: string }
+  | { kind: 'setup' }
+  | { kind: 'login'; notice?: string }
+  | { kind: 'in'; me: Me }
+
+/** Works out which screen to show: the app, the login, or the first-run setup. */
+async function resolveAuth(): Promise<AuthState> {
+  try {
+    return { kind: 'in', me: await api.me() }
+  } catch (e) {
+    if (!(e instanceof ApiError) || e.status !== 401) {
+      return { kind: 'error', message: 'Não foi possível falar com o servidor do DocFlow.' }
+    }
+  }
+  try {
+    const { needed } = await api.setupNeeded()
+    return needed ? { kind: 'setup' } : { kind: 'login' }
+  } catch {
+    return { kind: 'login' }
+  }
+}
+
 export default function App() {
+  const [auth, setAuth] = useState<AuthState>({ kind: 'loading' })
+
+  const boot = useCallback(() => {
+    resolveAuth().then(setAuth)
+  }, [])
+
+  useEffect(() => {
+    let live = true
+    resolveAuth().then((a) => live && setAuth(a))
+    return () => {
+      live = false
+    }
+  }, [])
+
+  // Any request that finds the session gone (expired, revoked, password reset)
+  // sends the user back to the login screen.
+  useEffect(() => {
+    setUnauthorizedHandler(() =>
+      setAuth((a) => (a.kind === 'in' ? { kind: 'login', notice: 'Sua sessão terminou. Entre novamente.' } : a)),
+    )
+    return () => setUnauthorizedHandler(undefined)
+  }, [])
+
+  const signOut = useCallback(async () => {
+    try {
+      await api.logout()
+    } finally {
+      setAuth({ kind: 'login', notice: 'Você saiu do DocFlow.' })
+    }
+  }, [])
+
+  const refresh = useCallback(() => {
+    api.me().then(
+      (me) => setAuth({ kind: 'in', me }),
+      () => {},
+    )
+  }, [])
+
+  const session = useMemo<Session | null>(
+    () => (auth.kind === 'in' ? { ...auth.me, isAdmin: auth.me.user.role === 'admin', signOut, refresh } : null),
+    [auth, signOut, refresh],
+  )
+
+  const signedIn = (me: Me) => setAuth({ kind: 'in', me })
+
+  switch (auth.kind) {
+    case 'loading':
+      return <div className="auth" aria-busy="true" />
+    case 'error':
+      return (
+        <div className="auth">
+          <div className="auth-card">
+            <h1>Sem conexão</h1>
+            <p className="auth-lead">{auth.message}</p>
+            <button className="primary" onClick={boot}>
+              Tentar de novo
+            </button>
+          </div>
+        </div>
+      )
+    case 'setup':
+      return <Setup onSignedIn={signedIn} onAlreadyDone={() => setAuth({ kind: 'login' })} />
+    case 'login':
+      return <Login notice={auth.notice} onSignedIn={signedIn} />
+  }
+  return (
+    <SessionContext.Provider value={session}>
+      <Workspace />
+    </SessionContext.Provider>
+  )
+}
+
+function Workspace() {
+  const session = useSession()
   const [loc, setLoc] = useState(parseHash)
   const [collapsed, setCollapsed] = useState(readCollapsed)
   const [mobileNav, setMobileNav] = useState(false)
@@ -60,6 +162,7 @@ export default function App() {
         lastSync={lastSync}
         hasMailboxes={(boxes.data?.items.length ?? 0) > 0}
         brokenBoxes={brokenBoxes}
+        isAdmin={session.isAdmin}
         onCollapse={toggleCollapsed}
         onUpload={() => {
           setMobileNav(false)
@@ -80,6 +183,7 @@ export default function App() {
           {loc.route === 'documentos' && <Documents key={loc.params.toString()} params={loc.params} />}
           {loc.route === 'caixas' && <Mailboxes />}
           {loc.route === 'auditoria' && <Audit />}
+          {loc.route === 'usuarios' && <Users />}
         </main>
       </div>
     </div>
@@ -101,6 +205,7 @@ function Sidebar(props: {
   lastSync?: string
   hasMailboxes: boolean
   brokenBoxes: number
+  isAdmin: boolean
   onCollapse: () => void
   onUpload: () => void
 }) {
@@ -113,7 +218,14 @@ function Sidebar(props: {
       items: [
         { label: 'Todos os documentos', icon: 'files', to: 'documentos' },
         { label: 'Na fila', icon: 'queue', to: 'documentos', params: { status: 'pending' }, badge: queued },
-        { label: 'Com falha', icon: 'alert', to: 'documentos', params: { status: 'failed' }, badge: s.failed, tone: 'err' },
+        {
+          label: 'Com falha',
+          icon: 'alert',
+          to: 'documentos',
+          params: { status: 'failed' },
+          badge: s.failed,
+          tone: 'err',
+        },
       ],
     },
     {
@@ -122,6 +234,9 @@ function Sidebar(props: {
     },
     { title: 'Registro', items: [{ label: 'Auditoria', icon: 'audit', to: 'auditoria' }] },
   ]
+  if (props.isAdmin) {
+    sections.push({ title: 'Administração', items: [{ label: 'Usuários', icon: 'users', to: 'usuarios' }] })
+  }
   const isActive = (it: NavItem) =>
     props.loc.route === it.to && (props.loc.params.get('status') ?? '') === (it.params?.status ?? '')
 
@@ -138,20 +253,7 @@ function Sidebar(props: {
         </button>
       </div>
 
-      <div className="greeting">
-        <h2>
-          Bem-vindo
-          <br />
-          de volta
-        </h2>
-        <p>
-          {props.lastSync
-            ? `Última sincronização: ${relative(props.lastSync)}`
-            : props.hasMailboxes
-              ? 'Aguardando a primeira sincronização'
-              : 'Nenhuma caixa de e-mail conectada'}
-        </p>
-      </div>
+      <Greeting lastSync={props.lastSync} hasMailboxes={props.hasMailboxes} />
 
       <nav>
         {sections.map((sec) => (
@@ -188,7 +290,88 @@ function Sidebar(props: {
           </a>
         </div>
       </nav>
+      <AccountMenu />
     </aside>
+  )
+}
+
+function Greeting(props: { lastSync?: string; hasMailboxes: boolean }) {
+  const { user, prev_login_at } = useSession()
+  return (
+    <div className="greeting">
+      <h2>
+        Olá,
+        <br />
+        {firstName(user.name) || user.email}
+      </h2>
+      <p>{prev_login_at ? `Último acesso: ${relative(prev_login_at)}` : 'Este é o seu primeiro acesso'}</p>
+      <p>
+        {props.lastSync
+          ? `Última sincronização: ${relative(props.lastSync)}`
+          : props.hasMailboxes
+            ? 'Aguardando a primeira sincronização'
+            : 'Nenhuma caixa de e-mail conectada'}
+      </p>
+    </div>
+  )
+}
+
+function AccountMenu() {
+  const { user, signOut } = useSession()
+  const [open, setOpen] = useState(false)
+  const [changingPassword, setChangingPassword] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
+    const onClick = (e: MouseEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) setOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('mousedown', onClick)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('mousedown', onClick)
+    }
+  }, [open])
+
+  return (
+    <div className="account" ref={box}>
+      {open && (
+        <div className="account-menu" role="menu">
+          <button
+            role="menuitem"
+            onClick={() => {
+              setOpen(false)
+              setChangingPassword(true)
+            }}
+          >
+            <Icon name="key" size={18} /> Alterar senha
+          </button>
+          <button role="menuitem" onClick={signOut}>
+            <Icon name="logout" size={18} /> Sair
+          </button>
+        </div>
+      )}
+      <button
+        className="account-btn"
+        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={`${user.name} · ${user.email}`}
+      >
+        <span className="avatar" aria-hidden>
+          {initials(user.name, user.email)}
+        </span>
+        <span className="account-text">
+          <strong>{user.name}</strong>
+          <span>{roleLabel(user.role)}</span>
+        </span>
+        <Icon name="more" size={18} className="account-more" />
+      </button>
+      {changingPassword && <PasswordDialog onClose={() => setChangingPassword(false)} />}
+    </div>
   )
 }
 

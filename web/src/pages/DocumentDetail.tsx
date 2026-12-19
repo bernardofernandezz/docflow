@@ -9,6 +9,7 @@ import {
   isoDate,
   money,
   percent,
+  roleLabel,
   typeLabel,
   useLoad,
 } from '../format'
@@ -185,6 +186,13 @@ const DETAIL_LABELS: Record<string, string> = {
   name: 'arquivo',
   subject: 'assunto',
   attempt: 'tentativa',
+  email: 'e-mail',
+  ip: 'IP',
+  mailbox: 'caixa',
+  username: 'conta',
+  provider: 'provedor',
+  rows: 'linhas',
+  filters: 'filtros',
 }
 const HIDDEN = new Set(['scores', 'doc_type', 'mime', 'size', 'source', 'chars', 'delay_seconds', 'attempts'])
 
@@ -205,7 +213,9 @@ export function EventDetails({ details }: { details: Record<string, unknown> }) 
                 : 'não'
               : k === 'confidence' && typeof v === 'number'
                 ? percent(v)
-                : String(v)}
+                : k === 'perfil'
+                  ? roleLabel(String(v))
+                  : String(v)}
           </b>
         </span>
       ))}

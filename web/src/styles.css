@@ -69,7 +69,8 @@ a { color: inherit; }
 
 .sidebar {
   position: sticky; top: 0; height: 100vh; overflow-y: auto;
-  padding: 28px 24px 32px;
+  display: flex; flex-direction: column;
+  padding: 28px 24px 0;
   border-right: 1px solid var(--line);
   background:
     radial-gradient(120% 55% at 0% 0%, rgb(126 128 204 / 22%), transparent 60%),
@@ -84,17 +85,18 @@ a { color: inherit; }
 .brand-text strong { display: block; font-size: 16px; font-weight: 550; letter-spacing: -0.01em; }
 .brand-text span { display: block; font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-.greeting { padding: 26px 0; border-bottom: 1px solid var(--line); }
+.greeting { padding: 22px 0; border-bottom: 1px solid var(--line); }
 .greeting h2 { font-size: 30px; line-height: 1.08; letter-spacing: -0.03em; font-weight: 500; }
 .greeting p { margin-top: 12px; font-size: 14px; color: var(--muted); }
+.greeting p + p { margin-top: 4px; }
 
-.sidebar nav { padding-top: 10px; }
-.nav-section h3 { font-size: 14px; color: var(--muted); font-weight: 450; padding: 18px 0 10px; }
+.sidebar nav { padding-top: 10px; flex: 1 0 auto; }
+.nav-section h3 { font-size: 14px; color: var(--muted); font-weight: 450; padding: 16px 0 8px; }
 .sidebar nav a, .nav-action {
   all: unset; box-sizing: border-box;
   position: relative;
   display: flex; align-items: center; gap: 14px;
-  width: 100%; height: 46px; padding: 0 16px;
+  width: 100%; height: 44px; padding: 0 16px;
   border-radius: var(--r-control); border: 1px solid transparent;
   color: var(--text-2); font-size: 15.5px; cursor: pointer;
   transition: background-color 0.15s var(--ease), color 0.15s var(--ease);
@@ -118,9 +120,14 @@ a { color: inherit; }
 .badge.err { background: var(--err-soft); color: var(--err); }
 
 /* Collapsed rail */
-.shell.collapsed .sidebar { padding: 28px 16px; }
+.shell.collapsed .sidebar { padding: 28px 16px 0; }
+.shell.collapsed .account { margin: 16px -16px 0; padding: 12px 16px 18px; }
+.shell.collapsed .account-menu { left: 16px; right: auto; }
 .shell.collapsed .brand { flex-direction: column; }
-.shell.collapsed .brand-text, .shell.collapsed .greeting, .shell.collapsed .label { display: none; }
+.shell.collapsed .brand-text, .shell.collapsed .greeting, .shell.collapsed .label,
+.shell.collapsed .account-text, .shell.collapsed .account-more { display: none; }
+.shell.collapsed .account-btn { justify-content: center; padding: 0; }
+.shell.collapsed .account-menu { width: 220px; }
 .shell.collapsed .collapse-btn svg { transform: rotate(180deg); }
 .shell.collapsed .nav-section h3 { font-size: 0; padding: 10px 0; border-top: 1px solid var(--line); margin-top: 10px; }
 .shell.collapsed .sidebar nav a, .shell.collapsed .nav-action { justify-content: center; padding: 0; }
@@ -489,11 +496,130 @@ td .sub { color: var(--muted); font-size: 12.5px; margin: 2px 0 0 40px; max-widt
 .mailbox-actions { display: flex; gap: 10px; margin-top: 18px; flex-wrap: wrap; }
 .form h2 { margin-bottom: 18px; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 18px; }
-.form-grid label { display: grid; gap: 8px; font-size: 13.5px; color: var(--text-2); }
+.form-grid label, .form-grid .field { display: grid; gap: 8px; font-size: 13.5px; color: var(--text-2); }
 .form-grid .wide { grid-column: 1 / -1; }
 .hint { color: var(--muted); font-size: 13.5px; margin: 16px 0; }
 
 .nav-scrim { display: none; }
+
+/* Account ---------------------------------------------------------------------- */
+
+.avatar {
+  flex: none; display: grid; place-items: center;
+  width: 36px; height: 36px; border-radius: 50%;
+  background: var(--accent-soft); color: #d6d4ff; border: 1px solid var(--accent-line);
+  font-size: 13px; font-weight: 550; letter-spacing: 0.02em;
+}
+.avatar.lg { width: 48px; height: 48px; font-size: 16px; }
+
+/* Pinned to the bottom of the sidebar, even when the nav scrolls. */
+.account {
+  position: sticky; bottom: 0; z-index: 2;
+  margin: 16px -24px 0; padding: 12px 24px 18px;
+  border-top: 1px solid var(--line); background: #08090d;
+}
+.account-btn {
+  all: unset; box-sizing: border-box; cursor: pointer;
+  display: flex; align-items: center; gap: 12px; width: 100%; height: 58px; padding: 0 10px;
+  border-radius: var(--r-control); border: 1px solid transparent;
+  transition: background-color 0.15s var(--ease);
+}
+.account-btn:hover, .account-btn[aria-expanded='true'] { background: rgb(255 255 255 / 4%); }
+.account-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.account-text { flex: 1; min-width: 0; display: grid; }
+.account-text strong { font-size: 14.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-text span { font-size: 12.5px; color: var(--muted); }
+.account-more { color: var(--muted); flex: none; }
+.account-menu {
+  position: absolute; left: 24px; right: 24px; bottom: calc(100% - 6px); z-index: 10;
+  display: grid; gap: 2px; padding: 6px;
+  border-radius: var(--r-control); border: 1px solid var(--line-strong); background: var(--surface-2);
+  box-shadow: 0 18px 40px -12px rgb(0 0 0 / 70%);
+  animation: pop 0.16s var(--ease); transform-origin: bottom left;
+}
+.account-menu button {
+  justify-content: flex-start; height: 40px; padding: 0 12px; gap: 10px;
+  border: 0; background: none; color: var(--text-2); font-weight: 450;
+}
+.account-menu button:hover:not(:disabled) { background: rgb(255 255 255 / 6%); color: var(--text); }
+
+/* Sign-in -------------------------------------------------------------------- */
+
+.auth {
+  min-height: 100vh; display: grid; place-items: center; padding: 32px 16px;
+  background:
+    radial-gradient(70% 50% at 50% 0%, rgb(126 128 204 / 16%), transparent 70%),
+    var(--bg);
+}
+.auth-card {
+  width: min(440px, 100%); padding: 36px 36px 30px;
+  border-radius: var(--r-surface); border: 1px solid var(--line-strong);
+  background: linear-gradient(180deg, #121319, #0b0c10);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 5%);
+}
+.auth-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 32px; }
+.auth-brand img { border-radius: 10px; }
+.auth-brand strong { display: block; font-size: 16px; font-weight: 550; }
+.auth-brand span { display: block; font-size: 12.5px; color: var(--muted); }
+.auth-card h1 { font-size: 30px; letter-spacing: -0.03em; }
+.auth-lead { color: var(--muted); margin: 8px 0 24px; font-size: 14.5px; text-wrap: pretty; }
+.auth-card > .primary { width: 100%; }
+.auth-form { display: grid; gap: 16px; }
+.auth-form label, .field { display: grid; gap: 8px; font-size: 13.5px; color: var(--text-2); }
+.form-grid .field label { display: block; }
+.auth-form .field-hint { margin-top: -8px; }
+.auth-form input, .auth-form select { width: 100%; height: 46px; }
+.auth-form > .primary { height: 46px; margin-top: 6px; }
+.auth-form .alert, .auth-card .alert, .modal .alert { margin-bottom: 0; }
+.auth-card > .alert, .auth-card > .notice-info { margin-bottom: 16px; }
+.auth-foot { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13.5px; }
+.field-hint { color: var(--muted); font-size: 12.5px; }
+.notice-info {
+  border-radius: var(--r-control); padding: 12px 16px; font-size: 14px;
+  background: var(--accent-soft); color: #d6d4ff; border: 1px solid var(--accent-line);
+}
+
+.password-field { position: relative; display: block; }
+.password-field input { width: 100%; padding-right: 48px; }
+.password-field .reveal {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  width: 38px; height: 38px; padding: 0; border: 0; background: none; color: var(--muted);
+  border-radius: var(--r-square);
+}
+.password-field .reveal:hover:not(:disabled) { background: rgb(255 255 255 / 6%); color: var(--text); }
+.password-field .reveal:active:not(:disabled) { transform: translateY(-50%) scale(0.94); }
+
+/* Modal */
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 16px;
+  background: rgb(0 0 0 / 60%); animation: fade 0.15s;
+}
+.modal {
+  width: min(460px, 100%); padding: 24px 26px 26px;
+  border-radius: var(--r-surface); border: 1px solid var(--line-strong);
+  background: linear-gradient(180deg, #121319, #0c0d11);
+  box-shadow: 0 40px 80px -30px rgb(0 0 0 / 80%);
+  animation: pop 0.18s var(--ease);
+}
+.modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
+.modal-head h2 { font-size: 20px; letter-spacing: -0.01em; }
+.modal .notice { margin-bottom: 18px; }
+.actions.end { justify-content: flex-end; margin-top: 6px; }
+
+/* Users */
+.user-cell { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.sub-line { color: var(--muted); font-size: 13px; }
+.users-table tr.inactive .user-cell { opacity: 0.55; }
+.role {
+  display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: 999px;
+  font-size: 12.5px; font-weight: 500; white-space: nowrap;
+  background: rgb(255 255 255 / 6%); color: var(--text-2);
+}
+.role-admin { background: var(--accent-soft); color: #cfcdff; }
+.inline-form { display: flex; gap: 10px; }
+.inline-form .password-field { flex: 1; min-width: 0; }
+.small-text { font-size: 14px; margin-bottom: 14px; }
+.drawer .auth-form { margin-top: 8px; }
 
 /* Responsive ----------------------------------------------------------------- */
 
@@ -516,7 +642,12 @@ td .sub { color: var(--muted); font-size: 12.5px; margin: 2px 0 0 40px; max-widt
   .shell.collapsed .brand-text, .shell.collapsed .greeting { display: block; }
   .shell.collapsed .label { display: inline; }
   .shell.collapsed .sidebar nav a, .shell.collapsed .nav-action { justify-content: flex-start; padding: 0 16px; }
-  .shell.collapsed .nav-section h3 { font-size: 14px; border: 0; margin: 0; padding: 18px 0 10px; }
+  .shell.collapsed .nav-section h3 { font-size: 14px; border: 0; margin: 0; padding: 16px 0 8px; }
+  .shell.collapsed .account { margin: 16px -24px 0; padding: 12px 24px 18px; }
+  .shell.collapsed .account-text { display: grid; }
+  .shell.collapsed .account-more { display: block; }
+  .shell.collapsed .account-btn { justify-content: flex-start; padding: 0 10px; }
+  .shell.collapsed .account-menu { left: 24px; right: 24px; width: auto; }
   .shell.collapsed .badge { position: static; }
   .menu-btn { display: grid !important; }
   .topbar { padding: 0 16px; gap: 10px; height: 68px; }

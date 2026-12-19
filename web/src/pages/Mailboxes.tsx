@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { api, type Mailbox } from '../api'
 import { dateTime, useLoad } from '../format'
 import { Icon } from '../icons'
+import { useSession } from '../session'
 
 const PROVIDERS = {
   gmail: { label: 'Gmail / Google Workspace', host: 'imap.gmail.com' },
@@ -12,6 +13,7 @@ const PROVIDERS = {
 type Provider = keyof typeof PROVIDERS
 
 export default function Mailboxes() {
+  const { isAdmin } = useSession()
   const { data, error, reload } = useLoad(api.mailboxes, 'mailboxes', 10000)
   const [adding, setAdding] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string }>()
@@ -39,17 +41,24 @@ export default function Mailboxes() {
             <Icon name="inbox" size={16} /> Entrada
           </p>
           <h1>Caixas de e-mail</h1>
-          <p>Os anexos das caixas ativas são buscados automaticamente a cada poucos minutos.</p>
+          <p>
+            Os anexos das caixas ativas são buscados automaticamente a cada poucos minutos.
+            {!isAdmin && ' Só administradores adicionam, pausam ou removem caixas.'}
+          </p>
         </div>
-        <div className="actions">
-          <button className="primary" onClick={() => setAdding((v) => !v)}>
-            {adding ? 'Cancelar' : (
-              <>
-                <Icon name="plus" size={18} /> Adicionar caixa
-              </>
-            )}
-          </button>
-        </div>
+        {isAdmin && (
+          <div className="actions">
+            <button className="primary" onClick={() => setAdding((v) => !v)}>
+              {adding ? (
+                'Cancelar'
+              ) : (
+                <>
+                  <Icon name="plus" size={18} /> Adicionar caixa
+                </>
+              )}
+            </button>
+          </div>
+        )}
       </header>
 
       {adding && (
@@ -66,8 +75,9 @@ export default function Mailboxes() {
       <div className="mailboxes">
         {data?.items.length === 0 && !adding && (
           <div className="card empty">
-            Nenhuma caixa configurada. Adicione uma conta Gmail, Outlook ou IMAP para começar a receber
-            documentos por e-mail.
+            {isAdmin
+              ? 'Nenhuma caixa configurada. Adicione uma conta Gmail, Outlook ou IMAP para começar a receber documentos por e-mail.'
+              : 'Nenhuma caixa configurada ainda. Peça a um administrador para conectar uma conta de e-mail.'}
           </div>
         )}
         {data?.items.map((m) => (
@@ -100,21 +110,28 @@ export default function Mailboxes() {
                 <Icon name="refresh" size={16} />
                 {busy === m.id ? 'Sincronizando…' : 'Sincronizar agora'}
               </button>
-              <button disabled={busy === m.id} onClick={() => act(m.id, () => api.setMailboxEnabled(m.id, !m.enabled))}>
-                <Icon name={m.enabled ? 'pause' : 'play'} size={16} />
-                {m.enabled ? 'Pausar' : 'Ativar'}
-              </button>
-              <button
-                className="danger"
-                disabled={busy === m.id}
-                onClick={() =>
-                  confirm(`Remover a caixa “${m.name}”? Os documentos já recebidos são mantidos.`) &&
-                  act(m.id, () => api.deleteMailbox(m.id))
-                }
-              >
-                <Icon name="trash" size={16} />
-                Remover
-              </button>
+              {isAdmin && (
+                <>
+                  <button
+                    disabled={busy === m.id}
+                    onClick={() => act(m.id, () => api.setMailboxEnabled(m.id, !m.enabled))}
+                  >
+                    <Icon name={m.enabled ? 'pause' : 'play'} size={16} />
+                    {m.enabled ? 'Pausar' : 'Ativar'}
+                  </button>
+                  <button
+                    className="danger"
+                    disabled={busy === m.id}
+                    onClick={() =>
+                      confirm(`Remover a caixa “${m.name}”? Os documentos já recebidos são mantidos.`) &&
+                      act(m.id, () => api.deleteMailbox(m.id))
+                    }
+                  >
+                    <Icon name="trash" size={16} />
+                    Remover
+                  </button>
+                </>
+              )}
             </div>
           </article>
         ))}
@@ -238,8 +255,8 @@ function NewMailbox({ onCreated }: { onCreated: () => void }) {
           auth === 'password' &&
           'Gmail: ative a verificação em duas etapas e gere uma “senha de app” em myaccount.google.com/apppasswords.'}
         {provider === 'outlook' &&
-          'Microsoft 365 desativou senha comum no IMAP: use OAuth2 com um app registrado no Entra ID (escopo IMAP.AccessAsUser.All).'}
-        {' '}As credenciais são criptografadas (AES-256-GCM) antes de ir para o banco.
+          'Microsoft 365 desativou senha comum no IMAP: use OAuth2 com um app registrado no Entra ID (escopo IMAP.AccessAsUser.All).'}{' '}
+        As credenciais são criptografadas (AES-256-GCM) antes de ir para o banco.
       </p>
       {err && <div className="alert">{err}</div>}
       <div className="actions">

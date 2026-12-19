@@ -3,6 +3,7 @@ export const ROUTE_LABELS = {
   documentos: 'Documentos',
   caixas: 'Caixas de e-mail',
   auditoria: 'Auditoria',
+  usuarios: 'Usuários',
 } as const
 
 export type Route = keyof typeof ROUTE_LABELS
