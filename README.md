@@ -70,6 +70,8 @@ As demais opções (armazenamento S3, modelo de nome, intervalo de leitura) est�
 
 ## Acesso e usuários
 
+<img src="docs/screenshots/login.png" width="640" alt="Tela de login do DocFlow">
+
 São dois perfis. **Membros** enviam, consultam, baixam, reprocessam e exportam documentos. **Administradores** também conectam e removem caixas de e-mail e gerenciam as contas na página **Usuários**.
 
 - As senhas são guardadas com Argon2id e precisam ter pelo menos 10 caracteres.

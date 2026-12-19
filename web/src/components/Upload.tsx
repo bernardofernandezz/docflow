@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { api } from '../api'
+import { errorMessage } from '../format'
 
 type Line = { name: string; ok: boolean; text: string }
 
@@ -23,7 +24,7 @@ export default function Upload({ onDone }: { onDone?: () => void }) {
       )
       onDone?.()
     } catch (e) {
-      setLines([{ name: 'Envio', ok: false, text: e instanceof Error ? e.message : String(e) }])
+      setLines([{ name: 'Envio', ok: false, text: errorMessage(e) }])
     } finally {
       setBusy(false)
       if (input.current) input.current.value = ''

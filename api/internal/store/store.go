@@ -1,4 +1,4 @@
-// Package store holds the PostgreSQL data access for documents, mailboxes and audit events.
+// Package store holds the PostgreSQL data access for documents, users, mailboxes and audit events.
 package store
 
 import (
@@ -7,11 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -59,6 +57,14 @@ type Document struct {
 	ProcessedAt  *time.Time     `json:"processed_at,omitempty"`
 }
 
+// DisplayName is the name the user sees: the tidy name once processed, the original before.
+func (d Document) DisplayName() string {
+	if d.StoredName != "" {
+		return d.StoredName
+	}
+	return d.OriginalName
+}
+
 const docColumns = `id::text, source, coalesce(mailbox_id::text, ''), message_id, email_from, email_subject,
 	received_at, original_name, stored_name, storage_key, sha256, mime_type, size_bytes, status,
 	doc_type, confidence, fields, text_excerpt, page_count, ocr_used, attempts, error,
@@ -78,7 +84,7 @@ func scanDocument(row pgx.Row) (Document, error) {
 	if err != nil {
 		return d, err
 	}
-	d.Confidence = math.Round(float64(conf)*100) / 100
+	d.Confidence = roundCents(float64(conf))
 	d.Fields = map[string]any{}
 	if len(fields) > 0 {
 		_ = json.Unmarshal(fields, &d.Fields)
@@ -112,8 +118,7 @@ func (s *Store) CreateDocument(ctx context.Context, n NewDocument) (Document, er
 		RETURNING `+docColumns,
 		n.Source, n.MailboxID, n.MessageID, n.EmailFrom, n.EmailSubject, n.ReceivedAt, n.OriginalName, n.StorageKey, n.SHA256, n.MimeType, n.SizeBytes)
 	d, err := scanDocument(row)
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+	if isUniqueViolation(err) {
 		return d, ErrDuplicate
 	}
 	return d, err
@@ -127,7 +132,6 @@ func (s *Store) GetDocumentBySHA(ctx context.Context, sha string) (Document, err
 	return scanDocument(s.pool.QueryRow(ctx, `SELECT `+docColumns+` FROM documents WHERE sha256 = $1`, sha))
 }
 
-// MarkProcessing moves a document into processing and bumps its attempt counter.
 func (s *Store) MarkProcessing(ctx context.Context, id string) error {
 	_, err := s.pool.Exec(ctx, `UPDATE documents SET status = 'processing', attempts = attempts + 1,
 		error = '', updated_at = now() WHERE id = $1`, id)
@@ -201,33 +205,25 @@ type DocumentFilter struct {
 }
 
 func (f DocumentFilter) where() (string, []any) {
-	var conds []string
-	var args []any
-	add := func(cond string, v any) {
-		args = append(args, v)
-		conds = append(conds, fmt.Sprintf(cond, len(args)))
-	}
+	var w where
 	if f.Status != "" {
-		add("status = $%d", f.Status)
+		w.add("status = $%d", f.Status)
 	}
 	if f.Type != "" {
-		add("doc_type = $%d", f.Type)
+		w.add("doc_type = $%d", f.Type)
 	}
 	if f.Query != "" {
-		add(`(original_name ILIKE '%%' || $%[1]d::text || '%%' OR stored_name ILIKE '%%' || $%[1]d::text || '%%'
+		w.add(`(original_name ILIKE '%%' || $%[1]d::text || '%%' OR stored_name ILIKE '%%' || $%[1]d::text || '%%'
 			OR email_from ILIKE '%%' || $%[1]d::text || '%%' OR email_subject ILIKE '%%' || $%[1]d::text || '%%'
 			OR fields::text ILIKE '%%' || $%[1]d::text || '%%')`, f.Query)
 	}
 	if f.From != nil {
-		add("received_at >= $%d", *f.From)
+		w.add("received_at >= $%d", *f.From)
 	}
 	if f.To != nil {
-		add("received_at < $%d", *f.To)
+		w.add("received_at < $%d", *f.To)
 	}
-	if len(conds) == 0 {
-		return "", args
-	}
-	return " WHERE " + strings.Join(conds, " AND "), args
+	return w.sql(), w.args
 }
 
 func (s *Store) ListDocuments(ctx context.Context, f DocumentFilter) ([]Document, int, error) {
@@ -236,10 +232,7 @@ func (s *Store) ListDocuments(ctx context.Context, f DocumentFilter) ([]Document
 	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM documents`+where, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	if f.Limit <= 0 || f.Limit > 1000 {
-		f.Limit = 50
-	}
-	args = append(args, f.Limit, f.Offset)
+	args = append(args, pageSize(f.Limit, 50), f.Offset)
 	q := fmt.Sprintf(`SELECT %s FROM documents%s ORDER BY received_at DESC, id LIMIT $%d OFFSET $%d`,
 		docColumns, where, len(args)-1, len(args))
 	rows, err := s.pool.Query(ctx, q, args...)
@@ -267,8 +260,7 @@ type Stats struct {
 	LastActivity *time.Time         `json:"last_activity,omitempty"`
 }
 
-// DailyCount is one day of the last-14-days series. Value sums the total
-// amounts (valor_total) found in documents processed from that day.
+// DailyCount is one day of the last 14. Value sums valor_total of the documents processed that day.
 type DailyCount struct {
 	Day    string  `json:"day"`
 	Count  int     `json:"count"`
@@ -276,62 +268,85 @@ type DailyCount struct {
 	Value  float64 `json:"value"`
 }
 
-const valorTotal = `CASE WHEN jsonb_typeof(fields->'valor_total') = 'number' THEN (fields->>'valor_total')::numeric END`
+// valorTotalIn reads fields.valor_total from the given table alias, ignoring non-numeric values.
+func valorTotalIn(table string) string {
+	return `CASE WHEN jsonb_typeof(` + table + `.fields->'valor_total') = 'number' THEN (` + table + `.fields->>'valor_total')::numeric END`
+}
+
+func roundCents(v float64) float64 { return math.Round(v*100) / 100 }
 
 func (s *Store) Stats(ctx context.Context) (Stats, error) {
-	st := Stats{ByStatus: map[string]int{}, ByType: map[string]int{}, ValueByType: map[string]float64{}, Daily: []DailyCount{}}
-	rows, err := s.pool.Query(ctx, `SELECT status, count(*) FROM documents GROUP BY status`)
-	if err != nil {
+	st := Stats{ByStatus: map[string]int{}, ByType: map[string]int{}, ValueByType: map[string]float64{}}
+	if err := s.countByStatus(ctx, &st); err != nil {
 		return st, err
 	}
-	for rows.Next() {
-		var k string
-		var n int
-		if err := rows.Scan(&k, &n); err != nil {
-			return st, err
-		}
-		st.ByStatus[k] = n
-		st.Total += n
-	}
-	rows.Close()
-
-	rows, err = s.pool.Query(ctx, `SELECT doc_type, count(*), coalesce(sum(`+valorTotal+`), 0)::float8
-		FROM documents WHERE status = 'processed' GROUP BY doc_type`)
-	if err != nil {
+	if err := s.totalsByType(ctx, &st); err != nil {
 		return st, err
 	}
-	for rows.Next() {
-		var k string
-		var n int
-		var v float64
-		if err := rows.Scan(&k, &n, &v); err != nil {
-			return st, err
-		}
-		st.ByType[k] = n
-		st.ValueByType[k] = math.Round(v*100) / 100
-	}
-	rows.Close()
-
 	if err := s.pool.QueryRow(ctx, `SELECT max(updated_at) FROM documents`).Scan(&st.LastActivity); err != nil {
 		return st, err
 	}
+	daily, err := s.lastTwoWeeks(ctx)
+	st.Daily = daily
+	return st, err
+}
 
-	rows, err = s.pool.Query(ctx, `SELECT to_char(d, 'YYYY-MM-DD'), count(doc.id),
+func (s *Store) countByStatus(ctx context.Context, st *Stats) error {
+	rows, err := s.pool.Query(ctx, `SELECT status, count(*) FROM documents GROUP BY status`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var status string
+		var n int
+		if err := rows.Scan(&status, &n); err != nil {
+			return err
+		}
+		st.ByStatus[status] = n
+		st.Total += n
+	}
+	return rows.Err()
+}
+
+func (s *Store) totalsByType(ctx context.Context, st *Stats) error {
+	rows, err := s.pool.Query(ctx, `SELECT doc_type, count(*), coalesce(sum(`+valorTotalIn("documents")+`), 0)::float8
+		FROM documents WHERE status = 'processed' GROUP BY doc_type`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var docType string
+		var n int
+		var value float64
+		if err := rows.Scan(&docType, &n, &value); err != nil {
+			return err
+		}
+		st.ByType[docType] = n
+		st.ValueByType[docType] = roundCents(value)
+	}
+	return rows.Err()
+}
+
+func (s *Store) lastTwoWeeks(ctx context.Context) ([]DailyCount, error) {
+	rows, err := s.pool.Query(ctx, `SELECT to_char(d, 'YYYY-MM-DD'), count(doc.id),
 			count(doc.id) FILTER (WHERE doc.status = 'failed'),
-			coalesce(sum(`+strings.ReplaceAll(valorTotal, "fields", "doc.fields")+`) FILTER (WHERE doc.status = 'processed'), 0)::float8
+			coalesce(sum(`+valorTotalIn("doc")+`) FILTER (WHERE doc.status = 'processed'), 0)::float8
 		FROM generate_series(current_date - 13, current_date, '1 day') d
 		LEFT JOIN documents doc ON doc.received_at::date = d::date
 		GROUP BY d ORDER BY d`)
 	if err != nil {
-		return st, err
+		return nil, err
 	}
 	defer rows.Close()
+	days := []DailyCount{}
 	for rows.Next() {
 		var dc DailyCount
 		if err := rows.Scan(&dc.Day, &dc.Count, &dc.Failed, &dc.Value); err != nil {
-			return st, err
+			return nil, err
 		}
-		st.Daily = append(st.Daily, dc)
+		days = append(days, dc)
 	}
-	return st, rows.Err()
+	return days, rows.Err()
 }

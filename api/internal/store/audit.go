@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -39,15 +38,14 @@ const (
 )
 
 type AuditEvent struct {
-	ID         int64          `json:"id"`
-	DocumentID string         `json:"document_id,omitempty"`
-	MailboxID  string         `json:"mailbox_id,omitempty"`
-	Event      string         `json:"event"`
-	Actor      string         `json:"actor"`
-	Details    map[string]any `json:"details"`
-	CreatedAt  time.Time      `json:"created_at"`
-	// Joined for display.
-	DocumentName string `json:"document_name,omitempty"`
+	ID           int64          `json:"id"`
+	DocumentID   string         `json:"document_id,omitempty"`
+	MailboxID    string         `json:"mailbox_id,omitempty"`
+	Event        string         `json:"event"`
+	Actor        string         `json:"actor"`
+	Details      map[string]any `json:"details"`
+	CreatedAt    time.Time      `json:"created_at"`
+	DocumentName string         `json:"document_name,omitempty"`
 }
 
 type Audit struct {
@@ -83,32 +81,24 @@ type AuditFilter struct {
 }
 
 func (s *Store) ListAudit(ctx context.Context, f AuditFilter) ([]AuditEvent, int, error) {
-	var conds []string
-	var args []any
+	var w where
 	if f.DocumentID != "" {
-		args = append(args, f.DocumentID)
-		conds = append(conds, fmt.Sprintf("a.document_id = $%d", len(args)))
+		w.add("a.document_id = $%d", f.DocumentID)
 	}
 	if f.Event != "" {
-		args = append(args, f.Event)
-		conds = append(conds, fmt.Sprintf("a.event = $%d", len(args)))
+		w.add("a.event = $%d", f.Event)
 	}
-	where := ""
-	if len(conds) > 0 {
-		where = " WHERE " + strings.Join(conds, " AND ")
-	}
+	filter, args := w.sql(), w.args
+
 	var total int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_events a`+where, args...).Scan(&total); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_events a`+filter, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	if f.Limit <= 0 || f.Limit > 1000 {
-		f.Limit = 100
-	}
-	args = append(args, f.Limit, f.Offset)
+	args = append(args, pageSize(f.Limit, 100), f.Offset)
 	q := fmt.Sprintf(`SELECT a.id, coalesce(a.document_id::text, ''), coalesce(a.mailbox_id::text, ''), a.event, a.actor,
 		a.details, a.created_at, coalesce(nullif(d.stored_name, ''), d.original_name, '')
 		FROM audit_events a LEFT JOIN documents d ON d.id = a.document_id%s
-		ORDER BY a.created_at DESC, a.id DESC LIMIT $%d OFFSET $%d`, where, len(args)-1, len(args))
+		ORDER BY a.created_at DESC, a.id DESC LIMIT $%d OFFSET $%d`, filter, len(args)-1, len(args))
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
 		return nil, 0, err

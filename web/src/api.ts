@@ -1,3 +1,6 @@
+/** Mirrors auth.MinPasswordLen on the server. */
+export const MIN_PASSWORD_LENGTH = 10
+
 export type Status = 'pending' | 'processing' | 'processed' | 'failed'
 
 export interface DocFields {

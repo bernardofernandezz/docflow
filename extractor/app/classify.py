@@ -92,31 +92,41 @@ class Classification:
         return LABELS[self.doc_type]
 
 
-def classify(text: str, fields: dict[str, Any], filename: str = "") -> Classification:
-    norm = normalize(text + "\n" + re.sub(r"[_\-.]+", " ", filename))
+def keyword_scores(norm: str) -> dict[str, float]:
     scores: dict[str, float] = {}
     for doc_type, rules in COMPILED.items():
         score = 0.0
         for rx, weight in rules:
-            hits = len(rx.findall(norm))
-            # Diminishing returns so one repeated word cannot dominate.
-            score += weight * min(hits, MAX_HITS_PER_RULE) ** 0.5 if hits else 0
+            hits = min(len(rx.findall(norm)), MAX_HITS_PER_RULE)
+            # Square root: a word repeated many times adds less each time.
+            score += weight * hits**0.5
         scores[doc_type] = score
+    return scores
 
-    # Structural evidence is much stronger than keywords.
+
+def add_structural_evidence(scores: dict[str, float], fields: dict[str, Any]) -> None:
+    """A valid access key or barcode line is far stronger evidence than any keyword."""
     if fields.get("chave_acesso"):
         scores["nota_fiscal"] += 8
-    if fields.get("linha_digitavel"):
-        if re.match(r"8\d", fields["linha_digitavel"]):  # convênio: taxes and utilities
+    linha = fields.get("linha_digitavel")
+    if linha:
+        if linha.startswith("8"):  # convênio barcode: taxes and utility bills
             scores["guia_imposto"] += 3
             scores["boleto"] += 4
         else:
             scores["boleto"] += 8
 
-    ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
-    (top, top_score), (_, second) = ranked[0], ranked[1]
-    scores = {k: round(v, 2) for k, v in scores.items()}
-    if top_score < MIN_SCORE:
-        return Classification("outros", round(0.5 - top_score / 10, 2), scores)
-    confidence = top_score / (top_score + second + 2)
-    return Classification(top, round(min(confidence, 0.99), 2), scores)
+
+def classify(text: str, fields: dict[str, Any], filename: str = "") -> Classification:
+    norm = normalize(text + "\n" + re.sub(r"[_\-.]+", " ", filename))
+    scores = keyword_scores(norm)
+    add_structural_evidence(scores, fields)
+
+    ranked = sorted(scores.values(), reverse=True)
+    top_type = max(scores, key=scores.__getitem__)
+    top, runner_up = ranked[0], ranked[1]
+    rounded = {k: round(v, 2) for k, v in scores.items()}
+    if top < MIN_SCORE:
+        return Classification("outros", round(0.5 - top / 10, 2), rounded)
+    confidence = top / (top + runner_up + 2)
+    return Classification(top_type, round(min(confidence, 0.99), 2), rounded)

@@ -1,11 +1,10 @@
-import { useEffect, useState, type FormEvent } from 'react'
-import { api, type Role, type User } from '../api'
+import { useState, type FormEvent } from 'react'
+import { MIN_PASSWORD_LENGTH, api, type Role, type User } from '../api'
 import PasswordField from '../components/PasswordField'
-import { ROLE_LABELS, initials, relative, roleLabel, useLoad } from '../format'
+import { ROLE_LABELS, errorMessage, initials, relative, roleLabel } from '../format'
+import { useEscape, useLoad } from '../hooks'
 import { Icon } from '../icons'
 import { useSession } from '../session'
-
-const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 export default function Users() {
   const session = useSession()
@@ -160,7 +159,7 @@ function NewUser({ onCreated }: { onCreated: (u: User) => void }) {
     try {
       onCreated(await api.createUser({ ...form, role }))
     } catch (err) {
-      setError(errText(err))
+      setError(errorMessage(err))
     } finally {
       setBusy(false)
     }
@@ -191,14 +190,15 @@ function NewUser({ onCreated }: { onCreated: (u: User) => void }) {
         <PasswordField
           label="Senha inicial"
           required
-          minLength={10}
+          minLength={MIN_PASSWORD_LENGTH}
           autoComplete="new-password"
           value={form.password}
           onChange={(e) => setForm({ ...form, password: e.target.value })}
         />
       </div>
       <p className="hint">
-        A pessoa pode trocar a senha depois em “Alterar senha”, no menu da conta. Pelo menos 10 caracteres.
+        A pessoa pode trocar a senha depois em “Alterar senha”, no menu da conta. Pelo menos {MIN_PASSWORD_LENGTH}{' '}
+        caracteres.
       </p>
       {error && <div className="alert">{error}</div>}
       <div className="actions">
@@ -218,21 +218,17 @@ function EditUser(props: { user: User; isSelf: boolean; onClose: () => void; onS
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  useEscape(onClose)
 
-  async function run(body: Parameters<typeof api.updateUser>[1], msg: string) {
+  async function save(body: Parameters<typeof api.updateUser>[1], successMsg: string) {
     setBusy(true)
     setError(undefined)
     try {
       await api.updateUser(user.id, body)
-      onSaved(msg)
+      onSaved(successMsg)
       onClose()
     } catch (err) {
-      setError(errText(err))
+      setError(errorMessage(err))
     } finally {
       setBusy(false)
     }
@@ -264,7 +260,7 @@ function EditUser(props: { user: User; isSelf: boolean; onClose: () => void; onS
           className="auth-form"
           onSubmit={(e) => {
             e.preventDefault()
-            run({ name, role }, `Dados de ${name.trim()} atualizados.`)
+            save({ name, role }, `Dados de ${name.trim()} atualizados.`)
           }}
         >
           <label>
@@ -288,14 +284,14 @@ function EditUser(props: { user: User; isSelf: boolean; onClose: () => void; onS
           className="inline-form"
           onSubmit={(e) => {
             e.preventDefault()
-            run({ password }, `Senha de ${user.name} redefinida. As sessões abertas dessa conta foram encerradas.`)
+            save({ password }, `Senha de ${user.name} redefinida. As sessões abertas dessa conta foram encerradas.`)
           }}
         >
           <PasswordField
             required
-            minLength={10}
+            minLength={MIN_PASSWORD_LENGTH}
             autoComplete="new-password"
-            placeholder="Nova senha (mín. 10 caracteres)"
+            placeholder={`Nova senha (mín. ${MIN_PASSWORD_LENGTH} caracteres)`}
             aria-label="Nova senha"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
@@ -318,7 +314,7 @@ function EditUser(props: { user: User; isSelf: boolean; onClose: () => void; onS
                 className={user.active ? 'danger' : undefined}
                 disabled={busy}
                 onClick={() =>
-                  run(
+                  save(
                     { active: !user.active },
                     user.active ? `Conta de ${user.name} desativada.` : `Conta de ${user.name} reativada.`,
                   )

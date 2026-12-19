@@ -25,17 +25,23 @@ def only_digits(s: str) -> str:
 
 # --- CNPJ / CPF ---------------------------------------------------------------
 
+CNPJ_FIRST_DIGIT_WEIGHTS = [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]
+CNPJ_SECOND_DIGIT_WEIGHTS = [6, *CNPJ_FIRST_DIGIT_WEIGHTS]
+
+
+def mod11_digit(nums: list[int], weights: list[int]) -> int:
+    dv = 11 - sum(n * w for n, w in zip(nums, weights)) % 11
+    return 0 if dv >= 10 else dv
+
+
 def valid_cnpj(digits: str) -> bool:
     if len(digits) != 14 or len(set(digits)) == 1:
         return False
     nums = [int(d) for d in digits]
-    for size in (12, 13):
-        weights = [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2] if size == 12 else [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]
-        total = sum(n * w for n, w in zip(nums[:size], weights))
-        dv = 11 - total % 11
-        if (0 if dv >= 10 else dv) != nums[size]:
-            return False
-    return True
+    return (
+        mod11_digit(nums[:12], CNPJ_FIRST_DIGIT_WEIGHTS) == nums[12]
+        and mod11_digit(nums[:13], CNPJ_SECOND_DIGIT_WEIGHTS) == nums[13]
+    )
 
 
 def valid_cpf(digits: str) -> bool:
@@ -104,19 +110,22 @@ def find_dates(text: str) -> list[tuple[date, int]]:
     return out
 
 
+def first_date_after(label: str, text: str, norm: str, window: int) -> tuple[int, date] | None:
+    """Where `label` first appears with a valid date right after it, and that date."""
+    for lm in re.finditer(label, norm):
+        dm = DATE_RE.search(text[lm.end(): lm.end() + window])
+        parsed = parse_date(*dm.groups()) if dm else None
+        if parsed:
+            return lm.start(), parsed
+    return None
+
+
 def date_after_label(text: str, norm: str, labels: list[str], window: int = 80) -> date | None:
-    """First date within `window` chars after any of the labels (accent-insensitive)."""
-    best: tuple[int, date] | None = None
-    for label in labels:
-        for lm in re.finditer(label, norm):
-            chunk = text[lm.end(): lm.end() + window]
-            dm = DATE_RE.search(chunk)
-            if dm:
-                parsed = parse_date(*dm.groups())
-                if parsed and (best is None or lm.start() < best[0]):
-                    best = (lm.start(), parsed)
-                    break
-    return best[1] if best else None
+    """The date that follows whichever label appears earliest in the document."""
+    found = [hit for label in labels if (hit := first_date_after(label, text, norm, window))]
+    if not found:
+        return None
+    return min(found, key=lambda hit: hit[0])[1]
 
 
 # --- Amounts --------------------------------------------------------------------
@@ -243,39 +252,62 @@ def clean_name(s: str) -> str:
     return s[:80]
 
 
-def find_issuer(text: str, norm: str, cnpj_pos: int | None) -> str | None:
-    lines = text.splitlines()
-    norm_lines = normalize(text).splitlines()
-    # 1. "Razão social: ACME LTDA" style, value on the same or the next line.
+def plausible_name(s: str) -> bool:
+    return len(s) >= 3 and not NOISE.match(s)
+
+
+def issuer_after_label(lines: list[str], norm_lines: list[str]) -> str | None:
+    """'Razão social: ACME LTDA', with the name on the same line or the next."""
     for label in ISSUER_LABELS:
-        for i, nl in enumerate(norm_lines):
-            lm = re.search(r"\b" + label + r"\b\s*[:\-]?\s*", nl)
+        for i, norm_line in enumerate(norm_lines):
+            lm = re.search(r"\b" + label + r"\b\s*[:\-]?\s*", norm_line)
             if not lm:
                 continue
-            same = clean_name(lines[i][lm.end():])
-            if len(same) >= 3 and not NOISE.match(same):
-                return same
+            same_line = clean_name(lines[i][lm.end():])
+            if plausible_name(same_line):
+                return same_line
             if i + 1 < len(lines):
-                nxt = clean_name(lines[i + 1])
-                if len(nxt) >= 3 and not NOISE.match(nxt):
-                    return nxt
-    # 2. A line that looks like a company name.
+                next_line = clean_name(lines[i + 1])
+                if plausible_name(next_line):
+                    return next_line
+    return None
+
+
+def issuer_by_company_suffix(lines: list[str]) -> str | None:
+    """A line near the top that ends like a company name (LTDA, S/A, ME...)."""
     for line in lines[:40]:
         if COMPANY_HINT.search(line) and len(line.strip()) <= 100:
             name = clean_name(line)
             if len(name) >= 3:
                 return name
-    # 3. The non-empty line right before the first CNPJ.
-    if cnpj_pos is not None:
-        before = [ln for ln in text[:cnpj_pos].splitlines() if clean_name(ln)]
-        if before:
-            name = clean_name(before[-1])
-            if len(name) >= 3 and not NOISE.match(name):
-                return name
     return None
 
 
+def issuer_before_cnpj(text: str, cnpj_pos: int | None) -> str | None:
+    """The last non-empty line before the issuer's CNPJ."""
+    if cnpj_pos is None:
+        return None
+    before = [ln for ln in text[:cnpj_pos].splitlines() if clean_name(ln)]
+    if not before:
+        return None
+    name = clean_name(before[-1])
+    return name if plausible_name(name) else None
+
+
+def find_issuer(text: str, cnpj_pos: int | None) -> str | None:
+    lines = text.splitlines()
+    return (
+        issuer_after_label(lines, normalize(text).splitlines())
+        or issuer_by_company_suffix(lines)
+        or issuer_before_cnpj(text, cnpj_pos)
+    )
+
+
 NUMERO_RE = re.compile(r"\b(?:n[o°º]\.?|numero|nro\.?|num\.?)\s*(?:da nota|do documento|nf-?e?)?\s*[:.]?\s*(\d[\d.]{0,14})", re.I)
+
+
+ISSUE_DATE_LABELS = [r"data de emissao", r"data da emissao", r"emissao", r"emitido em", r"data do documento"]
+DUE_DATE_LABELS = [r"data de vencimento", r"vencimento", r"vence em", r"pagavel ate"]
 
 
 def extract_fields(text: str) -> dict[str, Any]:
@@ -290,47 +322,64 @@ def extract_fields(text: str) -> dict[str, Any]:
     if cpfs:
         fields["cpfs"] = cpfs
 
-    # Structured identifiers win over loose heuristics.
+    # An NF-e access key carries its own issuer CNPJ, series and number, so it wins.
     fields.update(parse_chave(text))
     boleto = parse_boleto(text)
 
-    emissao = date_after_label(text, norm, [r"data de emissao", r"data da emissao", r"emissao", r"emitido em", r"data do documento"])
-    vencimento = date_after_label(text, norm, [r"data de vencimento", r"vencimento", r"vence em", r"pagavel ate"])
-    if emissao:
-        fields["data_emissao"] = emissao.isoformat()
-    if vencimento:
-        fields["vencimento"] = vencimento.isoformat()
-    elif "vencimento" in boleto:
-        fields["vencimento"] = boleto["vencimento"]
-    if "data_emissao" not in fields and "vencimento" not in fields:
-        dates = find_dates(text)
-        if dates:
-            fields["data_emissao"] = dates[0][0].isoformat()
-
-    total = amount_after_label(text, norm, TOTAL_LABELS)
-    if total is None and "valor_total" in boleto:
-        total = boleto["valor_total"]
-    if total is None:
-        amounts = [parse_amount(a) for a in MONEY_RE.findall(text)]
-        if amounts:
-            total = max(amounts)
+    fields.update(find_dates_of(text, norm, boleto))
+    total = find_total(text, norm, boleto)
     if total:
         fields["valor_total"] = total
-
-    for k in ("linha_digitavel", "banco"):
-        if k in boleto:
-            fields[k] = boleto[k]
-
+    for key in ("linha_digitavel", "banco"):
+        if key in boleto:
+            fields[key] = boleto[key]
     if "numero" not in fields:
-        nm = NUMERO_RE.search(norm)
-        if nm:
-            fields["numero"] = nm.group(1).strip(".").replace(".", "")
+        numero = find_numero(norm)
+        if numero:
+            fields["numero"] = numero
 
-    cnpj_pos = None
-    if "cnpj_emissor" in fields:
-        target = only_digits(fields["cnpj_emissor"])
-        cnpj_pos = next((pos for c, pos in cnpjs if only_digits(c) == target), None)
-    issuer = find_issuer(text, norm, cnpj_pos)
+    issuer = find_issuer(text, position_of(fields.get("cnpj_emissor"), cnpjs))
     if issuer:
         fields["emissor"] = issuer
     return fields
+
+
+def find_dates_of(text: str, norm: str, boleto: dict[str, Any]) -> dict[str, str]:
+    """Issue and due dates. With neither label present, the first date becomes the issue date."""
+    dates: dict[str, str] = {}
+    issued = date_after_label(text, norm, ISSUE_DATE_LABELS)
+    due = date_after_label(text, norm, DUE_DATE_LABELS)
+    if issued:
+        dates["data_emissao"] = issued.isoformat()
+    if due:
+        dates["vencimento"] = due.isoformat()
+    elif "vencimento" in boleto:
+        dates["vencimento"] = boleto["vencimento"]
+    if not dates:
+        any_dates = find_dates(text)
+        if any_dates:
+            dates["data_emissao"] = any_dates[0][0].isoformat()
+    return dates
+
+
+def find_total(text: str, norm: str, boleto: dict[str, Any]) -> float | None:
+    """A labelled total first, then the boleto's encoded amount, then the largest R$ value."""
+    total = amount_after_label(text, norm, TOTAL_LABELS)
+    if total is None:
+        total = boleto.get("valor_total")
+    if total is None:
+        amounts = [parse_amount(a) for a in MONEY_RE.findall(text)]
+        total = max(amounts, default=None)
+    return total
+
+
+def find_numero(norm: str) -> str | None:
+    match = NUMERO_RE.search(norm)
+    return match.group(1).strip(".").replace(".", "") if match else None
+
+
+def position_of(cnpj: str | None, cnpjs: list[tuple[str, int]]) -> int | None:
+    if not cnpj:
+        return None
+    target = only_digits(cnpj)
+    return next((pos for c, pos in cnpjs if only_digits(c) == target), None)
