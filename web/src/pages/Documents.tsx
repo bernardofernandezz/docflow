@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react'
 import { api, type DocumentQuery } from '../api'
+import Pager from '../components/Pager'
+import TypeAvatar from '../components/TypeAvatar'
+import { STATUS_LABELS, TYPE_LABELS, dateTime, docName, money, typeLabel } from '../format'
+import { useLoad } from '../hooks'
 import { Icon } from '../icons'
-import { STATUS_LABELS, TYPE_LABELS, dateTime, money, typeLabel, useLoad } from '../format'
-import { TypeAvatar } from './Dashboard'
 import DocumentDetail from './DocumentDetail'
 
-const PAGE = 50
+const PAGE_SIZE = 50
+const SEARCH_DELAY_MS = 300
 
 export default function Documents({ params }: { params: URLSearchParams }) {
   const [filter, setFilter] = useState<DocumentQuery>(() => ({
@@ -19,23 +22,22 @@ export default function Documents({ params }: { params: URLSearchParams }) {
   const [offset, setOffset] = useState(0)
   const [selected, setSelected] = useState<string>()
 
-  // Debounce the free-text search.
   useEffect(() => {
-    const t = setTimeout(() => {
+    const waitForTypingToStop = setTimeout(() => {
       setFilter((f) => ({ ...f, q: search }))
       setOffset(0)
-    }, 300)
-    return () => clearTimeout(t)
+    }, SEARCH_DELAY_MS)
+    return () => clearTimeout(waitForTypingToStop)
   }, [search])
 
   const { data, error, loading, reload } = useLoad(
-    () => api.documents({ ...filter, limit: PAGE, offset }),
+    () => api.documents({ ...filter, limit: PAGE_SIZE, offset }),
     JSON.stringify({ ...filter, offset }),
     3000,
   )
 
-  const set = (k: keyof DocumentQuery) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
-    setFilter((f) => ({ ...f, [k]: e.target.value }))
+  const setField = (key: keyof DocumentQuery) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+    setFilter((f) => ({ ...f, [key]: e.target.value }))
     setOffset(0)
   }
   const total = data?.total ?? 0
@@ -66,7 +68,7 @@ export default function Documents({ params }: { params: URLSearchParams }) {
           onChange={(e) => setSearch(e.target.value)}
           aria-label="Buscar"
         />
-        <select value={filter.status} onChange={set('status')} aria-label="Status">
+        <select value={filter.status} onChange={setField('status')} aria-label="Status">
           <option value="">Todos os status</option>
           {Object.entries(STATUS_LABELS).map(([k, v]) => (
             <option key={k} value={k}>
@@ -74,7 +76,7 @@ export default function Documents({ params }: { params: URLSearchParams }) {
             </option>
           ))}
         </select>
-        <select value={filter.type} onChange={set('type')} aria-label="Tipo">
+        <select value={filter.type} onChange={setField('type')} aria-label="Tipo">
           <option value="">Todos os tipos</option>
           {Object.entries(TYPE_LABELS).map(([k, v]) => (
             <option key={k} value={k}>
@@ -83,10 +85,10 @@ export default function Documents({ params }: { params: URLSearchParams }) {
           ))}
         </select>
         <label className="date">
-          De <input type="date" value={filter.from} onChange={set('from')} />
+          De <input type="date" value={filter.from} onChange={setField('from')} />
         </label>
         <label className="date">
-          Até <input type="date" value={filter.to} onChange={set('to')} />
+          Até <input type="date" value={filter.to} onChange={setField('to')} />
         </label>
       </div>
 
@@ -116,8 +118,8 @@ export default function Documents({ params }: { params: URLSearchParams }) {
                 <td className="file-cell">
                   <div className="doc-cell">
                     <TypeAvatar type={d.doc_type} />
-                    <span className="truncate" title={d.stored_name || d.original_name}>
-                    {d.stored_name || d.original_name}
+                    <span className="truncate" title={docName(d)}>
+                      {docName(d)}
                     </span>
                   </div>
                   <small className="truncate sub">
@@ -143,19 +145,7 @@ export default function Documents({ params }: { params: URLSearchParams }) {
         </table>
       </div>
 
-      {total > PAGE && (
-        <div className="pager">
-          <button disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))}>
-            Anterior
-          </button>
-          <span>
-            {offset + 1}–{Math.min(offset + PAGE, total)} de {total}
-          </span>
-          <button disabled={offset + PAGE >= total} onClick={() => setOffset(offset + PAGE)}>
-            Próxima
-          </button>
-        </div>
-      )}
+      <Pager offset={offset} pageSize={PAGE_SIZE} total={total} onChange={setOffset} />
 
       {selected && (
         <DocumentDetail id={selected} onClose={() => setSelected(undefined)} onChange={reload} />

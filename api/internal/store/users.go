@@ -7,12 +7,17 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
 	RoleAdmin  = "admin"
 	RoleMember = "member"
+)
+
+// Advisory lock keys that serialise user changes which must see a consistent users table.
+const (
+	lockFirstAdmin = 727275
+	lockUserUpdate = 727276
 )
 
 var (
@@ -33,6 +38,8 @@ type User struct {
 
 const userColumns = `u.id::text, u.email, u.name, u.role, u.active, u.created_at, u.last_login_at, u.password_hash`
 
+var userColumnsUnaliased = strings.ReplaceAll(userColumns, "u.", "")
+
 func scanUser(row pgx.Row, extra ...any) (User, error) {
 	var u User
 	dest := append([]any{&u.ID, &u.Email, &u.Name, &u.Role, &u.Active, &u.CreatedAt, &u.LastLoginAt, &u.PasswordHash}, extra...)
@@ -44,11 +51,6 @@ func scanUser(row pgx.Row, extra ...any) (User, error) {
 }
 
 func NormalizeEmail(e string) string { return strings.ToLower(strings.TrimSpace(e)) }
-
-func isUniqueViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505"
-}
 
 func (s *Store) CountUsers(ctx context.Context) (int, error) {
 	var n int
@@ -63,9 +65,13 @@ type NewUser struct {
 	PasswordHash string
 }
 
-func (s *Store) CreateUser(ctx context.Context, n NewUser) (User, error) {
-	u, err := scanUser(s.pool.QueryRow(ctx, `INSERT INTO users (email, name, role, password_hash)
-		VALUES ($1, $2, $3, $4) RETURNING `+strings.ReplaceAll(userColumns, "u.", ""),
+type querier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func insertUser(ctx context.Context, q querier, n NewUser) (User, error) {
+	u, err := scanUser(q.QueryRow(ctx, `INSERT INTO users (email, name, role, password_hash)
+		VALUES ($1, $2, $3, $4) RETURNING `+userColumnsUnaliased,
 		NormalizeEmail(n.Email), strings.TrimSpace(n.Name), n.Role, n.PasswordHash))
 	if isUniqueViolation(err) {
 		return u, ErrDuplicate
@@ -73,15 +79,17 @@ func (s *Store) CreateUser(ctx context.Context, n NewUser) (User, error) {
 	return u, err
 }
 
-// CreateFirstAdmin creates the initial administrator only while the users
-// table is empty. The advisory lock serialises concurrent setup requests.
+func (s *Store) CreateUser(ctx context.Context, n NewUser) (User, error) {
+	return insertUser(ctx, s.pool, n)
+}
+
 func (s *Store) CreateFirstAdmin(ctx context.Context, n NewUser) (User, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return User{}, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(727275)`); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, lockFirstAdmin); err != nil {
 		return User{}, err
 	}
 	var exists bool
@@ -91,9 +99,8 @@ func (s *Store) CreateFirstAdmin(ctx context.Context, n NewUser) (User, error) {
 	if exists {
 		return User{}, ErrSetupDone
 	}
-	u, err := scanUser(tx.QueryRow(ctx, `INSERT INTO users (email, name, role, password_hash)
-		VALUES ($1, $2, 'admin', $3) RETURNING `+strings.ReplaceAll(userColumns, "u.", ""),
-		NormalizeEmail(n.Email), strings.TrimSpace(n.Name), n.PasswordHash))
+	n.Role = RoleAdmin
+	u, err := insertUser(ctx, tx, n)
 	if err != nil {
 		return u, err
 	}
@@ -131,15 +138,15 @@ type UserUpdate struct {
 	Active *bool
 }
 
-// UpdateUser applies the given changes. It refuses to leave the system
-// without an active administrator, and ends the sessions of a deactivated user.
+// UpdateUser applies the changes, refusing to leave DocFlow without an active
+// administrator. Deactivating a user also ends their sessions.
 func (s *Store) UpdateUser(ctx context.Context, id string, up UserUpdate) (User, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return User{}, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(727276)`); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, lockUserUpdate); err != nil {
 		return User{}, err
 	}
 	u, err := scanUser(tx.QueryRow(ctx, `SELECT `+userColumns+` FROM users u WHERE u.id = $1`, id))
@@ -156,11 +163,11 @@ func (s *Store) UpdateUser(ctx context.Context, id string, up UserUpdate) (User,
 		u.Active = *up.Active
 	}
 	if u.Role != RoleAdmin || !u.Active {
-		var others int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM users WHERE role = 'admin' AND active AND id <> $1`, id).Scan(&others); err != nil {
+		var otherActiveAdmins int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM users WHERE role = 'admin' AND active AND id <> $1`, id).Scan(&otherActiveAdmins); err != nil {
 			return u, err
 		}
-		if others == 0 {
+		if otherActiveAdmins == 0 {
 			return u, ErrLastAdmin
 		}
 	}
@@ -195,7 +202,7 @@ func (s *Store) SetPassword(ctx context.Context, id, hash, keepSession string) e
 	return tx.Commit(ctx)
 }
 
-// Sessions ------------------------------------------------------------------
+const maxUserAgent = 300
 
 type Session struct {
 	ID          string     `json:"-"`
@@ -206,8 +213,8 @@ type Session struct {
 	PrevLoginAt *time.Time `json:"prev_login_at,omitempty"`
 }
 
-// StartSession records a login: it stores the session, remembers the user's
-// previous login for display, and stamps the new one.
+// StartSession stores a new session and moves the user's last login into the
+// session's PrevLoginAt, so the dashboard can show "último acesso".
 func (s *Store) StartSession(ctx context.Context, id, userID string, ttl time.Duration, ip, userAgent string) (Session, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -221,8 +228,8 @@ func (s *Store) StartSession(ctx context.Context, id, userID string, ttl time.Du
 	if _, err := tx.Exec(ctx, `UPDATE users SET last_login_at = now() WHERE id = $1`, userID); err != nil {
 		return Session{}, err
 	}
-	if len(userAgent) > 300 {
-		userAgent = userAgent[:300]
+	if len(userAgent) > maxUserAgent {
+		userAgent = userAgent[:maxUserAgent]
 	}
 	sess := Session{ID: id, UserID: userID, PrevLoginAt: prev}
 	err = tx.QueryRow(ctx, `INSERT INTO sessions (id, user_id, expires_at, prev_login_at, ip, user_agent)
@@ -231,14 +238,13 @@ func (s *Store) StartSession(ctx context.Context, id, userID string, ttl time.Du
 	if err != nil {
 		return sess, err
 	}
-	// Opportunistic cleanup keeps the table small without a separate job.
+	// Cleaning up expired sessions on each login saves running a separate job.
 	if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE expires_at < now()`); err != nil {
 		return sess, err
 	}
 	return sess, tx.Commit(ctx)
 }
 
-// GetSession returns a live session and its (active) user.
 func (s *Store) GetSession(ctx context.Context, id string) (Session, User, error) {
 	var sess Session
 	u, err := scanUser(s.pool.QueryRow(ctx, `SELECT `+userColumns+`, s.id, s.user_id::text, s.created_at, s.expires_at, s.last_seen_at, s.prev_login_at
@@ -255,10 +261,5 @@ func (s *Store) TouchSession(ctx context.Context, id string) error {
 
 func (s *Store) DeleteSession(ctx context.Context, id string) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM sessions WHERE id = $1`, id)
-	return err
-}
-
-func (s *Store) DeleteUserSessions(ctx context.Context, userID string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1`, userID)
 	return err
 }

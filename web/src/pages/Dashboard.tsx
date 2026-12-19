@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react'
 import { api, type Document, type Stats } from '../api'
 import AreaChart from '../components/AreaChart'
-import { STATUS_LABELS, money, moneyCompact, percent, relative, shortDate, typeLabel, useLoad } from '../format'
+import TypeAvatar from '../components/TypeAvatar'
+import { STATUS_LABELS, docName, money, moneyCompact, percent, relative, shortDate, typeLabel } from '../format'
+import { useLoad } from '../hooks'
 import { Icon, type IconName } from '../icons'
 import { href } from '../nav'
 import DocumentDetail from './DocumentDetail'
@@ -18,21 +20,42 @@ const TYPE_CODES: Record<string, string> = {
   outros: 'DOC',
 }
 
-export function TypeAvatar({ type, size = 28 }: { type: string; size?: number }) {
-  return (
-    <span className={`type-avatar ta-${type || 'outros'}`} style={{ width: size, height: size }} aria-hidden>
-      <Icon name={(type || 'outros') as IconName} size={Math.round(size * 0.58)} />
-    </span>
-  )
+const sum = (values: number[]) => values.reduce((a, b) => a + b, 0)
+
+type Trend = { kind: 'flat' } | { kind: 'new' } | { kind: 'pct'; value: number }
+
+/** The last 7 days against the 7 before. "new" means there was nothing to compare with. */
+function trend(values: number[]): Trend {
+  const lastWeek = sum(values.slice(-7))
+  const weekBefore = sum(values.slice(-14, -7))
+  if (weekBefore === 0) return lastWeek === 0 ? { kind: 'flat' } : { kind: 'new' }
+  const value = (lastWeek - weekBefore) / weekBefore
+  return Math.abs(value) < 0.005 ? { kind: 'flat' } : { kind: 'pct', value }
 }
 
-/** Change of the last 7 days against the 7 before; null when there is no baseline. */
-function trend(values: number[]) {
-  const last = values.slice(-7).reduce((a, b) => a + b, 0)
-  const prev = values.slice(-14, -7).reduce((a, b) => a + b, 0)
-  if (prev === 0) return last === 0 ? { kind: 'flat' as const } : { kind: 'new' as const }
-  const value = (last - prev) / prev
-  return Math.abs(value) < 0.005 ? { kind: 'flat' as const } : { kind: 'pct' as const, value }
+/** Colours a trend: "up" is good news, "down" is bad news. For failures, growth is bad news. */
+function trendTone(t: Trend, growthIsBad: boolean): 'up' | 'down' | 'flat' {
+  if (t.kind === 'flat') return 'flat'
+  const grew = t.kind === 'new' || t.value > 0
+  return grew === growthIsBad ? 'down' : 'up'
+}
+
+function trendText(t: Trend) {
+  if (t.kind === 'pct') return `${t.value > 0 ? '+' : '−'} ${percent(Math.abs(t.value))}`
+  if (t.kind === 'new') return 'novo nesta semana'
+  return 'sem variação'
+}
+
+type MetricCard = {
+  key: string
+  title: string
+  icon: IconName
+  accent: string
+  metricLabel: string
+  values: number[]
+  format: (v: number) => string
+  link: string
+  growthIsBad: boolean
 }
 
 export default function Dashboard({ stats, statsError }: { stats?: Stats; statsError?: string }) {
@@ -40,42 +63,39 @@ export default function Dashboard({ stats, statsError }: { stats?: Stats; statsE
   const labels = daily.map((d) => shortDate(d.day))
   const types = Object.entries(stats?.by_type ?? {}).sort((a, b) => b[1] - a[1])
 
-  const cards = [
+  const cards: MetricCard[] = [
     {
       key: 'received',
-      kicker: 'Últimos 14 dias',
       title: 'Recebidos',
-      icon: 'inbox' as IconName,
+      icon: 'inbox',
       accent: 'indigo',
       metricLabel: 'Documentos',
       values: daily.map((d) => d.count),
       format: (v: number) => String(v),
       link: href('documentos'),
-      badIsUp: false,
+      growthIsBad: false,
     },
     {
       key: 'value',
-      kicker: 'Últimos 14 dias',
       title: 'Valor identificado',
-      icon: 'recibo' as IconName,
+      icon: 'recibo',
       accent: 'amber',
       metricLabel: 'Soma dos valores totais',
       values: daily.map((d) => d.value),
       format: moneyCompact,
       link: href('documentos', { status: 'processed' }),
-      badIsUp: false,
+      growthIsBad: false,
     },
     {
       key: 'failed',
-      kicker: 'Últimos 14 dias',
       title: 'Falhas',
-      icon: 'alert' as IconName,
+      icon: 'alert',
       accent: 'red',
       metricLabel: 'Documentos com erro',
       values: daily.map((d) => d.failed),
       format: (v: number) => String(v),
       link: href('documentos', { status: 'failed' }),
-      badIsUp: true,
+      growthIsBad: true,
     },
   ]
 
@@ -112,13 +132,8 @@ export default function Dashboard({ stats, statsError }: { stats?: Stats; statsE
 
       <section className="metric-cards">
         {cards.map((c) => {
-          const total = c.values.reduce((a, b) => a + b, 0)
           const t = trend(c.values)
-          const up = t.kind === 'pct' && t.value > 0
-          const down = t.kind === 'pct' && t.value < 0
-          const bad = (up && c.badIsUp) || (down && !c.badIsUp)
-          const good = (up && !c.badIsUp) || (down && c.badIsUp) || (t.kind === 'new' && !c.badIsUp)
-          const tone = bad || (t.kind === 'new' && c.badIsUp) ? 'down' : good ? 'up' : 'flat'
+          const fell = t.kind === 'pct' && t.value < 0
           return (
             <article key={c.key} className={`metric-card accent-${c.accent}`}>
               <header>
@@ -126,7 +141,7 @@ export default function Dashboard({ stats, statsError }: { stats?: Stats; statsE
                   <Icon name={c.icon} size={22} />
                 </span>
                 <div className="min0">
-                  <span className="kicker">{c.kicker}</span>
+                  <span className="kicker">Últimos 14 dias</span>
                   <h2>{c.title}</h2>
                 </div>
                 <a className="square" href={c.link} aria-label={`Ver documentos: ${c.title}`}>
@@ -135,18 +150,12 @@ export default function Dashboard({ stats, statsError }: { stats?: Stats; statsE
               </header>
               <div className="metric-body">
                 <span className="metric-label">{c.metricLabel}</span>
-                <strong className="metric-value num">{c.format(total)}</strong>
-                <div className={`trend ${tone}`}>
+                <strong className="metric-value num">{c.format(sum(c.values))}</strong>
+                <div className={`trend ${trendTone(t, c.growthIsBad)}`}>
                   <span className="trend-icon">
-                    <Icon name={down ? 'trendDown' : 'trendUp'} size={15} />
+                    <Icon name={fell ? 'trendDown' : 'trendUp'} size={15} />
                   </span>
-                  <span className="trend-pill num">
-                    {t.kind === 'pct'
-                      ? `${t.value > 0 ? '+' : '−'} ${percent(Math.abs(t.value))}`
-                      : t.kind === 'new'
-                        ? 'novo nesta semana'
-                        : 'sem variação'}
-                  </span>
+                  <span className="trend-pill num">{trendText(t)}</span>
                   <span className="trend-note">vs. 7 dias anteriores</span>
                 </div>
               </div>
@@ -174,29 +183,48 @@ const FILTERS = [
 ] as const
 
 type SortKey = 'received' | 'name' | 'value'
+type Sort = { key: SortKey; dir: 1 | -1 }
+
+function sortValue(d: Document, key: SortKey) {
+  if (key === 'name') return docName(d).toLowerCase()
+  if (key === 'value') return d.fields.valor_total ?? -1
+  return d.received_at
+}
+
+function compareBy(sort: Sort) {
+  return (a: Document, b: Document) => {
+    const va = sortValue(a, sort.key)
+    const vb = sortValue(b, sort.key)
+    if (va === vb) return 0
+    return (va < vb ? -1 : 1) * sort.dir
+  }
+}
+
+/** Clicking the current column flips it; a new column starts A→Z for names, largest/newest first otherwise. */
+function nextSort(current: Sort, key: SortKey): Sort {
+  if (current.key === key) return { key, dir: current.dir === 1 ? -1 : 1 }
+  return { key, dir: key === 'name' ? 1 : -1 }
+}
+
+function confidenceTone(confidence: number) {
+  if (confidence >= 0.7) return 'up'
+  if (confidence >= 0.5) return 'mid'
+  return 'down'
+}
 
 function RecentDocuments() {
   const [filter, setFilter] = useState<(typeof FILTERS)[number]['key']>('all')
-  const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: 'received', dir: -1 })
+  const [sort, setSort] = useState<Sort>({ key: 'received', dir: -1 })
   const [selected, setSelected] = useState<string>()
   const f = FILTERS.find((x) => x.key === filter)!
   const { data, error, loading, reload } = useLoad(() => api.documents({ ...f.query, limit: 8 }), filter, 4000)
 
-  const rows = useMemo(() => {
-    const items = [...(data?.items ?? [])]
-    const val = (d: Document) =>
-      sort.key === 'name'
-        ? (d.stored_name || d.original_name).toLowerCase()
-        : sort.key === 'value'
-          ? (d.fields.valor_total ?? -1)
-          : d.received_at
-    return items.sort((a, b) => (val(a) < val(b) ? -1 : val(a) > val(b) ? 1 : 0) * sort.dir)
-  }, [data, sort])
+  const rows = useMemo(() => [...(data?.items ?? [])].sort(compareBy(sort)), [data, sort])
 
   const sortBtn = (key: SortKey, label: string) => (
     <button
       className="th-sort"
-      onClick={() => setSort((s) => ({ key, dir: s.key === key ? ((-s.dir) as 1 | -1) : key === 'name' ? 1 : -1 }))}
+      onClick={() => setSort((s) => nextSort(s, key))}
       aria-label={`Ordenar por ${label}`}
     >
       {label}
@@ -256,18 +284,20 @@ function RecentDocuments() {
                 <td>
                   <div className="doc-cell">
                     <TypeAvatar type={d.doc_type} />
-                    <span className="truncate" title={d.stored_name || d.original_name}>
+                    <span className="truncate" title={docName(d)}>
                       {d.doc_type ? typeLabel(d.doc_type) : d.original_name}
                     </span>
                     <span className="code">{TYPE_CODES[d.doc_type] ?? '—'}</span>
                   </div>
-                  <small className="truncate sub">{d.stored_name || d.original_name}</small>
+                  <small className="truncate sub">{docName(d)}</small>
                 </td>
                 <td className="hide-md truncate-cell">{d.fields.emissor ?? <span className="muted">—</span>}</td>
-                <td className="num nowrap">{d.fields.valor_total !== undefined ? money(d.fields.valor_total) : <span className="muted">—</span>}</td>
+                <td className="num nowrap">
+                  {d.fields.valor_total !== undefined ? money(d.fields.valor_total) : <span className="muted">—</span>}
+                </td>
                 <td className="hide-sm">
                   {d.status === 'processed' ? (
-                    <span className={`pct-pill ${d.confidence >= 0.7 ? 'up' : d.confidence >= 0.5 ? 'mid' : 'down'}`}>
+                    <span className={`pct-pill ${confidenceTone(d.confidence)}`}>
                       {percent(d.confidence)}
                     </span>
                   ) : (

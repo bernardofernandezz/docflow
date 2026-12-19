@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Status } from './api'
+import type { Document, Status } from './api'
 
 export const TYPE_LABELS: Record<string, string> = {
   nota_fiscal: 'Nota fiscal',
@@ -104,37 +103,7 @@ export const shortDate = (day: string) => {
 
 export const percent = (v: number) => `${Math.round(v * 100)}%`
 
-/** Fetch with loading/error state. Re-runs when `key` changes; `pollMs` refreshes on an interval. */
-export function useLoad<T>(fn: () => Promise<T>, key: string, pollMs?: number | false) {
-  const [data, setData] = useState<T>()
-  const [error, setError] = useState<string>()
-  const [loading, setLoading] = useState(true)
-  const fnRef = useRef(fn)
-  useEffect(() => {
-    fnRef.current = fn
-  })
+export const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-  const reload = useCallback(async () => {
-    try {
-      const d = await fnRef.current()
-      setData(d)
-      setError(undefined)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    reload()
-  }, [key, reload])
-
-  useEffect(() => {
-    if (!pollMs) return
-    const t = setInterval(reload, pollMs)
-    return () => clearInterval(t)
-  }, [pollMs, reload])
-
-  return { data, error, loading, reload }
-}
+/** The tidy name once processed, the original name before that. */
+export const docName = (d: Pick<Document, 'stored_name' | 'original_name'>) => d.stored_name || d.original_name

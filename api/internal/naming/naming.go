@@ -16,6 +16,7 @@
 package naming
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"path"
@@ -40,24 +41,19 @@ type Input struct {
 
 var placeholder = regexp.MustCompile(`\{([a-z]+)\}`)
 
-// Build returns the storage key (folders + file name with extension).
 func Build(template string, in Input) string {
 	values := tokens(in)
 	var segments []string
-	for _, seg := range strings.Split(template, "/") {
-		s := placeholder.ReplaceAllStringFunc(seg, func(m string) string {
-			return values[m[1:len(m)-1]]
+	for _, segment := range strings.Split(template, "/") {
+		filled := placeholder.ReplaceAllStringFunc(segment, func(m string) string {
+			return values[strings.Trim(m, "{}")]
 		})
-		s = tidy(s)
-		if s != "" {
-			segments = append(segments, s)
+		if filled = tidy(filled); filled != "" {
+			segments = append(segments, filled)
 		}
 	}
 	if len(segments) == 0 {
-		segments = []string{tidy(slug(stripExt(in.OriginalName), 80))}
-	}
-	if segments[len(segments)-1] == "" {
-		segments[len(segments)-1] = "documento"
+		segments = []string{cmp.Or(tidy(slug(stripExt(in.OriginalName), 80)), "documento")}
 	}
 	return path.Join(segments...) + Extension(in.OriginalName, in.MimeType)
 }
@@ -68,33 +64,19 @@ func WithSuffix(key string, n int) string {
 	return fmt.Sprintf("%s-%d%s", strings.TrimSuffix(key, ext), n, ext)
 }
 
-func Extension(name, mime string) string {
-	if ext := strings.ToLower(path.Ext(name)); ext != "" && len(ext) <= 6 {
-		return ext
-	}
-	switch mime {
-	case "application/pdf":
-		return ".pdf"
-	case "image/png":
-		return ".png"
-	case "image/jpeg":
-		return ".jpg"
-	case "image/tiff":
-		return ".tif"
-	}
-	return ""
-}
-
-func tokens(in Input) map[string]string {
-	date := in.ReceivedAt
-	for _, k := range []string{"data_emissao", "vencimento"} {
-		if s, ok := in.Fields[k].(string); ok {
+func documentDate(in Input) time.Time {
+	for _, field := range []string{"data_emissao", "vencimento"} {
+		if s, ok := in.Fields[field].(string); ok {
 			if t, err := time.Parse("2006-01-02", s); err == nil {
-				date = t
-				break
+				return t
 			}
 		}
 	}
+	return in.ReceivedAt
+}
+
+func tokens(in Input) map[string]string {
+	date := documentDate(in)
 	v := map[string]string{
 		"tipo":     slug(strings.ReplaceAll(in.DocType, "_", "-"), 40),
 		"emissor":  slug(str(in.Fields["emissor"]), 40),
@@ -110,6 +92,20 @@ func tokens(in Input) map[string]string {
 		v["dia"] = date.Format("02")
 	}
 	return v
+}
+
+func Extension(name, mime string) string {
+	if ext := strings.ToLower(path.Ext(name)); ext != "" && len(ext) <= 6 {
+		return ext
+	}
+	return extensionByMIME[mime]
+}
+
+var extensionByMIME = map[string]string{
+	"application/pdf": ".pdf",
+	"image/png":       ".png",
+	"image/jpeg":      ".jpg",
+	"image/tiff":      ".tif",
 }
 
 func str(v any) string {
@@ -154,11 +150,10 @@ func stripExt(name string) string {
 	return strings.TrimSuffix(path.Base(strings.ReplaceAll(name, "\\", "/")), path.Ext(name))
 }
 
-
 // slug keeps letters, digits, dots and commas; everything else becomes "-".
 func slug(s string, max int) string {
-	// Transformers are stateful, so build one per call: sharing it across
-	// goroutines corrupts its buffers (and panics) under concurrent workers.
+	// Build the transformer on every call: it keeps internal state, and the
+	// workers call slug concurrently.
 	s, _, _ = transform.String(transform.Chain(norm.NFD, runes.Remove(runes.In(unicode.Mn)), norm.NFC), s)
 	var b strings.Builder
 	dash := false

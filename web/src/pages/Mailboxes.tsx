@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { api, type Mailbox } from '../api'
-import { dateTime, useLoad } from '../format'
+import { dateTime, errorMessage } from '../format'
+import { useLoad } from '../hooks'
 import { Icon } from '../icons'
 import { useSession } from '../session'
 
@@ -11,6 +12,12 @@ const PROVIDERS = {
 } as const
 
 type Provider = keyof typeof PROVIDERS
+type AuthType = Mailbox['auth_type']
+type SyncResult = Awaited<ReturnType<typeof api.syncMailbox>>
+
+function syncSummary(name: string, s: SyncResult) {
+  return `${name}: ${s.messages} mensagem(ns), ${s.new} documento(s) novo(s), ${s.duplicates} duplicado(s).`
+}
 
 export default function Mailboxes() {
   const { isAdmin } = useSession()
@@ -19,15 +26,16 @@ export default function Mailboxes() {
   const [msg, setMsg] = useState<{ ok: boolean; text: string }>()
   const [busy, setBusy] = useState<string>()
 
-  async function act(id: string, fn: () => Promise<unknown>, ok?: (r: unknown) => string) {
+  /** Runs an action on one mailbox, then reloads the list. `describe` turns its result into a success message. */
+  async function act<T>(id: string, action: () => Promise<T>, describe?: (result: T) => string) {
     setBusy(id)
     setMsg(undefined)
     try {
-      const r = await fn()
-      if (ok) setMsg({ ok: true, text: ok(r) })
+      const result = await action()
+      if (describe) setMsg({ ok: true, text: describe(result) })
       await reload()
     } catch (e) {
-      setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) })
+      setMsg({ ok: false, text: errorMessage(e) })
     } finally {
       setBusy(undefined)
     }
@@ -96,16 +104,7 @@ export default function Mailboxes() {
             <div className="mailbox-actions">
               <button
                 disabled={busy === m.id || !m.enabled}
-                onClick={() =>
-                  act(
-                    m.id,
-                    () => api.syncMailbox(m.id),
-                    (r) => {
-                      const s = r as Awaited<ReturnType<typeof api.syncMailbox>>
-                      return `${m.name}: ${s.messages} mensagem(ns), ${s.new} documento(s) novo(s), ${s.duplicates} duplicado(s).`
-                    },
-                  )
-                }
+                onClick={() => act(m.id, () => api.syncMailbox(m.id), (r) => syncSummary(m.name, r))}
               >
                 <Icon name="refresh" size={16} />
                 {busy === m.id ? 'Sincronizando…' : 'Sincronizar agora'}
@@ -153,7 +152,7 @@ function MailboxState({ m }: { m: Mailbox }) {
 
 function NewMailbox({ onCreated }: { onCreated: () => void }) {
   const [provider, setProvider] = useState<Provider>('gmail')
-  const [auth, setAuth] = useState<'password' | 'oauth2'>('password')
+  const [auth, setAuth] = useState<AuthType>('password')
   const [err, setErr] = useState<string>()
   const [saving, setSaving] = useState(false)
 
@@ -171,7 +170,7 @@ function NewMailbox({ onCreated }: { onCreated: () => void }) {
       })
       onCreated()
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
+      setErr(errorMessage(e))
     } finally {
       setSaving(false)
     }
@@ -217,7 +216,7 @@ function NewMailbox({ onCreated }: { onCreated: () => void }) {
         )}
         <label>
           Autenticação
-          <select value={auth} onChange={(e) => setAuth(e.target.value as 'password' | 'oauth2')}>
+          <select value={auth} onChange={(e) => setAuth(e.target.value as AuthType)}>
             <option value="password">Senha de app</option>
             <option value="oauth2">OAuth2 (refresh token)</option>
           </select>

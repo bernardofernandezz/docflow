@@ -1,12 +1,7 @@
 import { useState, type FormEvent } from 'react'
-import { ApiError, api, type Me } from '../api'
+import { ApiError, MIN_PASSWORD_LENGTH, api, type Me } from '../api'
 import PasswordField from '../components/PasswordField'
-
-const MIN_PASSWORD = 10
-
-function message(e: unknown) {
-  return e instanceof Error ? e.message : String(e)
-}
+import { errorMessage } from '../format'
 
 function AuthFrame(props: { title: string; lead: string; children: React.ReactNode }) {
   return (
@@ -40,7 +35,7 @@ export function Login(props: { notice?: string; onSignedIn: (me: Me) => void }) 
     try {
       props.onSignedIn(await api.login(email, password))
     } catch (err) {
-      setError(message(err))
+      setError(errorMessage(err))
       setPassword('')
     } finally {
       setBusy(false)
@@ -92,8 +87,8 @@ export function Setup(props: { onSignedIn: (me: Me) => void; onAlreadyDone: () =
 
   async function submit(e: FormEvent) {
     e.preventDefault()
-    if ([...form.password].length < MIN_PASSWORD) {
-      setError(`A senha precisa ter pelo menos ${MIN_PASSWORD} caracteres.`)
+    if ([...form.password].length < MIN_PASSWORD_LENGTH) {
+      setError(`A senha precisa ter pelo menos ${MIN_PASSWORD_LENGTH} caracteres.`)
       return
     }
     if (form.password !== form.confirm) {
@@ -106,7 +101,7 @@ export function Setup(props: { onSignedIn: (me: Me) => void; onAlreadyDone: () =
       props.onSignedIn(await api.setup({ name: form.name, email: form.email, password: form.password }))
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) props.onAlreadyDone()
-      else setError(message(err))
+      else setError(errorMessage(err))
     } finally {
       setBusy(false)
     }
@@ -133,10 +128,10 @@ export function Setup(props: { onSignedIn: (me: Me) => void; onAlreadyDone: () =
         </label>
         <PasswordField
           label="Senha"
-          hint={`Pelo menos ${MIN_PASSWORD} caracteres. Uma frase curta é mais fácil de lembrar.`}
+          hint={`Pelo menos ${MIN_PASSWORD_LENGTH} caracteres. Uma frase curta é mais fácil de lembrar.`}
           autoComplete="new-password"
           required
-          minLength={MIN_PASSWORD}
+          minLength={MIN_PASSWORD_LENGTH}
           value={form.password}
           onChange={set('password')}
         />

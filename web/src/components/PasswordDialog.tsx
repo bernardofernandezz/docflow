@@ -1,6 +1,8 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { api } from '../api'
+import { MIN_PASSWORD_LENGTH, api } from '../api'
+import { errorMessage } from '../format'
+import { useEscape } from '../hooks'
 import { Icon } from '../icons'
 import PasswordField from './PasswordField'
 
@@ -12,11 +14,7 @@ export default function PasswordDialog({ onClose }: { onClose: () => void }) {
   const [done, setDone] = useState(false)
   const [busy, setBusy] = useState(false)
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  useEscape(onClose)
 
   async function submit(e: FormEvent) {
     e.preventDefault()
@@ -30,7 +28,7 @@ export default function PasswordDialog({ onClose }: { onClose: () => void }) {
       await api.changePassword(current, next)
       setDone(true)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorMessage(err))
     } finally {
       setBusy(false)
     }
@@ -77,10 +75,10 @@ export default function PasswordDialog({ onClose }: { onClose: () => void }) {
             />
             <PasswordField
               label="Nova senha"
-              hint="Pelo menos 10 caracteres."
+              hint={`Pelo menos ${MIN_PASSWORD_LENGTH} caracteres.`}
               autoComplete="new-password"
               required
-              minLength={10}
+              minLength={MIN_PASSWORD_LENGTH}
               value={next}
               onChange={(e) => setNext(e.target.value)}
             />

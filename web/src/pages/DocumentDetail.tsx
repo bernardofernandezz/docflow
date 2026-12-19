@@ -1,29 +1,18 @@
-import { useEffect, useState } from 'react'
-import { api } from '../api'
+import { useState } from 'react'
+import { api, type Document } from '../api'
+import EventDetails from '../components/EventDetails'
+import { EVENT_LABELS, STATUS_LABELS, bytes, dateTime, docName, errorMessage, isoDate, money, percent, typeLabel } from '../format'
+import { useEscape, useLoad } from '../hooks'
 import { Icon } from '../icons'
-import {
-  EVENT_LABELS,
-  STATUS_LABELS,
-  bytes,
-  dateTime,
-  isoDate,
-  money,
-  percent,
-  roleLabel,
-  typeLabel,
-  useLoad,
-} from '../format'
+
+const TABS = { dados: 'Dados extraídos', arquivo: 'Visualizar', texto: 'Texto' } as const
+type Tab = keyof typeof TABS
 
 export default function DocumentDetail(props: { id: string; onClose: () => void; onChange: () => void }) {
   const { data, error, reload } = useLoad(() => api.document(props.id), props.id, 2500)
   const [busy, setBusy] = useState(false)
-  const [tab, setTab] = useState<'dados' | 'arquivo' | 'texto'>('dados')
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && props.onClose()
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [props])
+  const [tab, setTab] = useState<Tab>('dados')
+  useEscape(props.onClose)
 
   const d = data?.document
   const f = d?.fields ?? {}
@@ -35,7 +24,7 @@ export default function DocumentDetail(props: { id: string; onClose: () => void;
       await reload()
       props.onChange()
     } catch (e) {
-      alert(e instanceof Error ? e.message : String(e))
+      alert(errorMessage(e))
     } finally {
       setBusy(false)
     }
@@ -46,20 +35,12 @@ export default function DocumentDetail(props: { id: string; onClose: () => void;
       <aside className="drawer" onClick={(e) => e.stopPropagation()} aria-label="Detalhes do documento">
         <header className="drawer-head">
           <div className="min0">
-            <h2 className="truncate" title={d?.stored_name || d?.original_name}>
-              {d ? d.stored_name || d.original_name : 'Carregando…'}
+            <h2 className="truncate" title={d && docName(d)}>
+              {d ? docName(d) : 'Carregando…'}
             </h2>
             {d && (
               <p className="muted">
-                <span className={`status s-${d.status}`}>{STATUS_LABELS[d.status]}</span>{' '}
-                {d.doc_type && (
-                  <>
-                    {typeLabel(d.doc_type)} · confiança {percent(d.confidence)} ·{' '}
-                  </>
-                )}
-                {d.page_count > 0 && `${d.page_count} pág. · `}
-                {bytes(d.size_bytes)}
-                {d.ocr_used && ' · OCR'}
+                <span className={`status s-${d.status}`}>{STATUS_LABELS[d.status]}</span> {summary(d)}
               </p>
             )}
           </div>
@@ -88,7 +69,7 @@ export default function DocumentDetail(props: { id: string; onClose: () => void;
             </div>
 
             <div className="tabs" role="tablist">
-              {(['dados', 'arquivo', 'texto'] as const).map((t) => (
+              {(Object.keys(TABS) as Tab[]).map((t) => (
                 <button
                   key={t}
                   role="tab"
@@ -96,7 +77,7 @@ export default function DocumentDetail(props: { id: string; onClose: () => void;
                   className={tab === t ? 'active' : undefined}
                   onClick={() => setTab(t)}
                 >
-                  {{ dados: 'Dados extraídos', arquivo: 'Visualizar', texto: 'Texto' }[t]}
+                  {TABS[t]}
                 </button>
               ))}
             </div>
@@ -129,13 +110,7 @@ export default function DocumentDetail(props: { id: string; onClose: () => void;
 
             {tab === 'arquivo' && (
               <div className="preview">
-                {d.mime_type === 'application/pdf' ? (
-                  <iframe src={api.fileUrl(d.id, true)} title="Pré-visualização" />
-                ) : d.mime_type === 'image/tiff' ? (
-                  <p className="muted">Pré-visualização indisponível para TIFF. Use “Baixar”.</p>
-                ) : (
-                  <img src={api.fileUrl(d.id, true)} alt={d.original_name} />
-                )}
+                <FilePreview doc={d} />
               </div>
             )}
 
@@ -173,52 +148,18 @@ function Field(props: { label: string; value?: string | number | false; mono?: b
   )
 }
 
-const DETAIL_LABELS: Record<string, string> = {
-  label: 'tipo',
-  confidence: 'confiança',
-  pages: 'páginas',
-  ocr: 'OCR',
-  from: 'de',
-  to: 'para',
-  error: 'erro',
-  duration_ms: 'duração (ms)',
-  stored_name: 'nome',
-  name: 'arquivo',
-  subject: 'assunto',
-  attempt: 'tentativa',
-  email: 'e-mail',
-  ip: 'IP',
-  mailbox: 'caixa',
-  username: 'conta',
-  provider: 'provedor',
-  rows: 'linhas',
-  filters: 'filtros',
+/** "Boleto · confiança 92% · 2 pág. · 180 KB · OCR" */
+function summary(d: Document) {
+  const parts = []
+  if (d.doc_type) parts.push(typeLabel(d.doc_type), `confiança ${percent(d.confidence)}`)
+  if (d.page_count > 0) parts.push(`${d.page_count} pág.`)
+  parts.push(bytes(d.size_bytes))
+  if (d.ocr_used) parts.push('OCR')
+  return parts.join(' · ')
 }
-const HIDDEN = new Set(['scores', 'doc_type', 'mime', 'size', 'source', 'chars', 'delay_seconds', 'attempts'])
 
-export function EventDetails({ details }: { details: Record<string, unknown> }) {
-  const entries = Object.entries(details).filter(
-    ([k, v]) => !HIDDEN.has(k) && v !== '' && v !== null && v !== undefined,
-  )
-  if (!entries.length) return null
-  return (
-    <div className="ev-details">
-      {entries.map(([k, v]) => (
-        <span key={k}>
-          {DETAIL_LABELS[k] ?? k}:{' '}
-          <b>
-            {typeof v === 'boolean'
-              ? v
-                ? 'sim'
-                : 'não'
-              : k === 'confidence' && typeof v === 'number'
-                ? percent(v)
-                : k === 'perfil'
-                  ? roleLabel(String(v))
-                  : String(v)}
-          </b>
-        </span>
-      ))}
-    </div>
-  )
+function FilePreview({ doc }: { doc: Document }) {
+  if (doc.mime_type === 'application/pdf') return <iframe src={api.fileUrl(doc.id, true)} title="Pré-visualização" />
+  if (doc.mime_type === 'image/tiff') return <p className="muted">Pré-visualização indisponível para TIFF. Use “Baixar”.</p>
+  return <img src={api.fileUrl(doc.id, true)} alt={doc.original_name} />
 }

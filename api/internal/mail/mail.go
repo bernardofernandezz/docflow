@@ -3,6 +3,7 @@
 package mail
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -55,9 +56,15 @@ var Providers = map[string]ProviderDefaults{
 	"imap": {Port: 993},
 }
 
-const maxMessagesPerSync = 200
+const (
+	maxMessagesPerSync = 200
+	firstSyncDays      = 30
+	minAttachmentBytes = 200
+	imapTimeout        = 2 * time.Minute
+	syncLockTTL        = 15 * time.Minute
+)
 
-// Ingester is the part of ingest.Ingester the poller needs (an interface for tests).
+// Ingester is the part of ingest.Ingester the poller needs, so tests can fake it.
 type Ingester interface {
 	Ingest(ctx context.Context, f ingest.File) (ingest.Outcome, error)
 }
@@ -102,10 +109,10 @@ type SyncResult struct {
 	Skipped     int `json:"skipped"`
 }
 
-// Sync fetches messages newer than the stored UID cursor. A Redis lock keeps
-// the worker's ticker and a manual "sync now" from running at the same time.
+// Sync fetches the messages newer than the stored UID cursor. A Redis lock stops
+// the worker's timer and a manual "Sincronizar agora" from running at once.
 func (p *Poller) Sync(ctx context.Context, mailboxID string) (SyncResult, error) {
-	release, ok, err := p.Queue.Lock(ctx, "mailbox:"+mailboxID, 15*time.Minute)
+	release, ok, err := p.Queue.Lock(ctx, "mailbox:"+mailboxID, syncLockTTL)
 	if err != nil {
 		return SyncResult{}, err
 	}
@@ -146,80 +153,108 @@ func (p *Poller) sync(ctx context.Context, mb store.Mailbox) (SyncResult, error)
 	return res, err
 }
 
-// fetchNew ingests attachments from messages above the mailbox's UID cursor and
-// returns the new cursor: the highest UID fully handled. It never touches the database.
+// fetchNew never touches the database: the caller saves the returned cursor.
 func (p *Poller) fetchNew(ctx context.Context, c *client.Client, mb store.Mailbox) (res SyncResult, cursor, validity uint32, err error) {
 	status, err := c.Select(mb.Folder, true)
 	if err != nil {
 		return res, mb.LastUID, mb.UIDValidity, fmt.Errorf("select %s: %w", mb.Folder, err)
 	}
+	validity = status.UidValidity
 	lastUID := mb.LastUID
-	if mb.UIDValidity != 0 && status.UidValidity != mb.UIDValidity {
+	if mb.UIDValidity != 0 && validity != mb.UIDValidity {
 		slog.Warn("UIDVALIDITY changed, rescanning folder", "mailbox", mb.Name)
 		lastUID = 0
 	}
 
+	todo, err := uidsAfter(c, lastUID)
+	if err != nil {
+		return res, lastUID, validity, fmt.Errorf("search: %w", err)
+	}
+	if len(todo) == 0 {
+		return res, lastUID, validity, nil
+	}
+
+	handled, handleErr, fetchErr := p.ingestMessages(ctx, c, mb, todo, &res)
+	cursor = lastFullyHandled(todo, handled, lastUID)
+	if fetchErr != nil {
+		return res, cursor, validity, fmt.Errorf("fetch: %w", fetchErr)
+	}
+	return res, cursor, validity, handleErr
+}
+
+func uidsAfter(c *client.Client, lastUID uint32) ([]uint32, error) {
 	criteria := imap.NewSearchCriteria()
-	since := new(imap.SeqSet)
-	since.AddRange(lastUID+1, 0)
-	criteria.Uid = since
+	criteria.Uid = new(imap.SeqSet)
+	criteria.Uid.AddRange(lastUID+1, 0)
 	if lastUID == 0 {
-		// First sync: only look back 30 days rather than the whole mailbox.
-		criteria.Since = time.Now().AddDate(0, 0, -30)
+		criteria.Since = time.Now().AddDate(0, 0, -firstSyncDays)
 	}
 	uids, err := c.UidSearch(criteria)
 	if err != nil {
-		return res, lastUID, status.UidValidity, fmt.Errorf("search: %w", err)
+		return nil, err
 	}
-	var todo []uint32
-	for _, u := range uids {
-		if u > lastUID { // "n:*" always matches the newest message, even if older than n
-			todo = append(todo, u)
-		}
+	// "n:*" always matches the newest message, even when its UID is below n.
+	uids = slices.DeleteFunc(uids, func(u uint32) bool { return u <= lastUID })
+	slices.Sort(uids)
+	if len(uids) > maxMessagesPerSync {
+		uids = uids[:maxMessagesPerSync]
 	}
-	slices.Sort(todo)
-	if len(todo) > maxMessagesPerSync {
-		todo = todo[:maxMessagesPerSync] // oldest first; the rest come next tick
-	}
-	if len(todo) == 0 {
-		return res, lastUID, status.UidValidity, nil
-	}
+	return uids, nil
+}
 
+// After the first failure ingestMessages stops ingesting, but it must keep
+// reading so the IMAP fetch can finish.
+func (p *Poller) ingestMessages(ctx context.Context, c *client.Client, mb store.Mailbox, uids []uint32, res *SyncResult) (handled map[uint32]bool, handleErr, fetchErr error) {
 	set := new(imap.SeqSet)
-	set.AddNum(todo...)
+	set.AddNum(uids...)
 	section := &imap.BodySectionName{Peek: true}
 	msgs := make(chan *imap.Message, 10)
 	done := make(chan error, 1)
 	go func() { done <- c.UidFetch(set, []imap.FetchItem{section.FetchItem(), imap.FetchUid}, msgs) }()
 
-	// Advance the cursor only over a contiguous run of handled messages, so a
-	// failure mid-batch is retried next time instead of skipped.
-	handled := map[uint32]bool{}
-	var handleErr error
+	handled = map[uint32]bool{}
 	for m := range msgs {
 		if handleErr != nil {
-			continue // drain
+			continue
 		}
 		if body := m.GetBody(section); body != nil {
 			res.Messages++
-			if err := p.handleMessage(ctx, mb, body, &res); err != nil {
-				handleErr = err
+			if handleErr = p.handleMessage(ctx, mb, body, res); handleErr != nil {
 				continue
 			}
 		}
 		handled[m.Uid] = true
 	}
-	cursor = lastUID
-	for _, u := range todo {
+	return handled, handleErr, <-done
+}
+
+// lastFullyHandled advances the cursor only over an unbroken run of handled
+// UIDs, so a message that failed mid-batch is tried again next time.
+func lastFullyHandled(uids []uint32, handled map[uint32]bool, start uint32) uint32 {
+	cursor := start
+	for _, u := range uids {
 		if !handled[u] {
 			break
 		}
 		cursor = u
 	}
-	if err := <-done; err != nil {
-		return res, cursor, status.UidValidity, fmt.Errorf("fetch: %w", err)
+	return cursor
+}
+
+type envelope struct {
+	subject, messageID, from string
+	date                     time.Time
+}
+
+func readEnvelope(h gomail.Header) envelope {
+	var e envelope
+	e.subject, _ = h.Subject()
+	e.messageID, _ = h.MessageID()
+	e.date, _ = h.Date()
+	if addrs, _ := h.AddressList("From"); len(addrs) > 0 {
+		e.from = addrs[0].String()
 	}
-	return res, cursor, status.UidValidity, handleErr
+	return e
 }
 
 func (p *Poller) handleMessage(ctx context.Context, mb store.Mailbox, body io.Reader, res *SyncResult) error {
@@ -229,42 +264,19 @@ func (p *Poller) handleMessage(ctx context.Context, mb store.Mailbox, body io.Re
 		return nil
 	}
 	defer mr.Close()
-	h := mr.Header
-	subject, _ := h.Subject()
-	messageID, _ := h.MessageID()
-	date, _ := h.Date()
-	from := ""
-	if addrs, _ := h.AddressList("From"); len(addrs) > 0 {
-		from = addrs[0].String()
-	}
+	env := readEnvelope(mr.Header)
 
 	for {
 		part, err := mr.NextPart()
 		if errors.Is(err, io.EOF) {
-			break
+			return nil
 		}
 		if err != nil {
-			slog.Warn("bad message part", "mailbox", mb.Name, "subject", subject, "err", err)
-			break
+			slog.Warn("bad message part", "mailbox", mb.Name, "subject", env.subject, "err", err)
+			return nil
 		}
-		var filename, ctype string
-		switch ph := part.Header.(type) {
-		case *gomail.AttachmentHeader:
-			filename, _ = ph.Filename()
-			ctype, _, _ = ph.ContentType()
-		case *gomail.InlineHeader:
-			// Inline PDFs are real documents; inline images are usually logos.
-			ctype, _, _ = ph.ContentType()
-			if ctype != "application/pdf" {
-				continue
-			}
-			_, params, _ := ph.ContentDisposition()
-			filename = params["filename"]
-			if filename == "" {
-				_, cparams, _ := ph.ContentType()
-				filename = cparams["name"]
-			}
-		default:
+		filename, ctype, ok := attachment(part)
+		if !ok {
 			continue
 		}
 		data, err := io.ReadAll(io.LimitReader(part.Body, int64(p.MaxBytes)+1))
@@ -272,13 +284,13 @@ func (p *Poller) handleMessage(ctx context.Context, mb store.Mailbox, body io.Re
 			return fmt.Errorf("read attachment: %w", err)
 		}
 		res.Attachments++
-		if len(data) > p.MaxBytes || len(data) < 200 {
+		if len(data) > p.MaxBytes || len(data) < minAttachmentBytes {
 			res.Skipped++
 			continue
 		}
 		out, err := p.Ingester.Ingest(ctx, ingest.File{
 			Name: filename, Data: data, DeclaredType: ctype, Source: "email", MailboxID: mb.ID,
-			MessageID: messageID, EmailFrom: from, EmailSubject: subject, ReceivedAt: date,
+			MessageID: env.messageID, EmailFrom: env.from, EmailSubject: env.subject, ReceivedAt: env.date,
 			Actor: "mailbox:" + mb.Name,
 		})
 		switch {
@@ -292,48 +304,72 @@ func (p *Poller) handleMessage(ctx context.Context, mb store.Mailbox, body io.Re
 			res.New++
 		}
 	}
-	return nil
+}
+
+// Inline PDFs are documents; inline images are usually logos and signatures.
+func attachment(part *gomail.Part) (filename, ctype string, ok bool) {
+	switch h := part.Header.(type) {
+	case *gomail.AttachmentHeader:
+		filename, _ = h.Filename()
+		ctype, _, _ = h.ContentType()
+		return filename, ctype, true
+	case *gomail.InlineHeader:
+		inlineType, typeParams, _ := h.ContentType()
+		if inlineType != "application/pdf" {
+			return "", "", false
+		}
+		_, dispParams, _ := h.ContentDisposition()
+		return cmp.Or(dispParams["filename"], typeParams["name"]), inlineType, true
+	}
+	return "", "", false
 }
 
 func (p *Poller) connect(ctx context.Context, mb store.Mailbox) (*client.Client, error) {
-	raw, err := p.Secrets.Open(mb.Credentials)
+	cred, err := p.credentials(mb)
 	if err != nil {
-		return nil, fmt.Errorf("decrypt credentials: %w", err)
+		return nil, err
 	}
-	var cred Credentials
-	if err := json.Unmarshal(raw, &cred); err != nil {
-		return nil, fmt.Errorf("parse credentials: %w", err)
-	}
-
-	dialer := client.DialTLS
-	c, err := dialer(fmt.Sprintf("%s:%d", mb.Host, mb.Port), nil)
+	c, err := client.DialTLS(fmt.Sprintf("%s:%d", mb.Host, mb.Port), nil)
 	if err != nil {
 		return nil, fmt.Errorf("connect %s: %w", mb.Host, err)
 	}
-	c.Timeout = 2 * time.Minute
-
-	switch mb.AuthType {
-	case "oauth2":
-		token, err := accessToken(ctx, mb.Provider, cred)
-		if err != nil {
-			c.Logout()
-			return nil, err
-		}
-		err = c.Authenticate(&xoauth2{user: mb.Username, token: token})
-		if err != nil {
-			c.Logout()
-			return nil, fmt.Errorf("XOAUTH2 login: %w", err)
-		}
-	default:
-		if err := c.Login(mb.Username, cred.Password); err != nil {
-			c.Logout()
-			return nil, fmt.Errorf("login: %w", err)
-		}
+	c.Timeout = imapTimeout
+	if err := authenticate(ctx, c, mb, cred); err != nil {
+		c.Logout()
+		return nil, err
 	}
 	return c, nil
 }
 
-// accessToken trades the stored refresh token for a fresh access token.
+func (p *Poller) credentials(mb store.Mailbox) (Credentials, error) {
+	var cred Credentials
+	raw, err := p.Secrets.Open(mb.Credentials)
+	if err != nil {
+		return cred, fmt.Errorf("decrypt credentials: %w", err)
+	}
+	if err := json.Unmarshal(raw, &cred); err != nil {
+		return cred, fmt.Errorf("parse credentials: %w", err)
+	}
+	return cred, nil
+}
+
+func authenticate(ctx context.Context, c *client.Client, mb store.Mailbox, cred Credentials) error {
+	if mb.AuthType != "oauth2" {
+		if err := c.Login(mb.Username, cred.Password); err != nil {
+			return fmt.Errorf("login: %w", err)
+		}
+		return nil
+	}
+	token, err := accessToken(ctx, mb.Provider, cred)
+	if err != nil {
+		return err
+	}
+	if err := c.Authenticate(&xoauth2{user: mb.Username, token: token}); err != nil {
+		return fmt.Errorf("XOAUTH2 login: %w", err)
+	}
+	return nil
+}
+
 func accessToken(ctx context.Context, provider string, cred Credentials) (string, error) {
 	if cred.RefreshToken == "" || cred.ClientID == "" {
 		return "", errors.New("oauth2 mailbox needs client_id and refresh_token")

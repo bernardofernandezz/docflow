@@ -1,16 +1,18 @@
 import { useState } from 'react'
 import { api } from '../api'
+import EventDetails from '../components/EventDetails'
+import Pager from '../components/Pager'
+import { EVENT_LABELS, dateTime } from '../format'
+import { useLoad } from '../hooks'
 import { Icon } from '../icons'
 import { navigate } from '../nav'
-import { EVENT_LABELS, dateTime, useLoad } from '../format'
-import { EventDetails } from './DocumentDetail'
 
-const PAGE = 100
+const PAGE_SIZE = 100
 
 export default function Audit() {
   const [event, setEvent] = useState('')
   const [offset, setOffset] = useState(0)
-  const { data, error } = useLoad(() => api.audit({ event, limit: PAGE, offset }), `${event}:${offset}`, 5000)
+  const { data, error } = useLoad(() => api.audit({ event, limit: PAGE_SIZE, offset }), `${event}:${offset}`, 5000)
   const total = data?.total ?? 0
 
   return (
@@ -86,19 +88,7 @@ export default function Audit() {
           </tbody>
         </table>
       </div>
-      {total > PAGE && (
-        <div className="pager">
-          <button disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - PAGE))}>
-            Anterior
-          </button>
-          <span>
-            {offset + 1}–{Math.min(offset + PAGE, total)} de {total}
-          </span>
-          <button disabled={offset + PAGE >= total} onClick={() => setOffset(offset + PAGE)}>
-            Próxima
-          </button>
-        </div>
-      )}
+      <Pager offset={offset} pageSize={PAGE_SIZE} total={total} onChange={setOffset} />
     </>
   )
 }
